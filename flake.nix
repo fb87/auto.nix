@@ -1,27 +1,39 @@
 {
   description = "NixOS mixed-criticality multi-domain QEMU prototype";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+    flake-utils.url = "github:numtide/flake-utils";
+  };
 
-  outputs = { self, nixpkgs }:
+  outputs = { self, nixpkgs, flake-utils }:
     let
-      system = "aarch64-linux";
-      lib = nixpkgs.lib;
-    in {
-      nixosConfigurations.qemu = lib.nixosSystem {
+      systems = [ "aarch64-linux" "x86_64-linux" ];
+      mkQemu = system: nixpkgs.lib.nixosSystem {
         inherit system;
         modules = [
           ./hosts/qemu/configuration.nix
           ./modules/domains.nix
         ];
       };
-
-      apps.${system}.runvm = {
-        type = "app";
-        program = "${self.nixosConfigurations.qemu.config.system.build.vm}/bin/run-root-qemu-vm";
+      qemuConfigurations = builtins.listToAttrs (map (system: {
+        name = "qemu-${system}";
+        value = mkQemu system;
+      }) systems);
+    in
+    {
+      nixosConfigurations = qemuConfigurations // {
+        qemu = qemuConfigurations."qemu-aarch64-linux";
       };
-
-      packages.${system}.runvm = self.nixosConfigurations.qemu.config.system.build.vm;
-
-    };
+    }
+    // flake-utils.lib.eachSystem systems (system:
+      let
+        runvm = qemuConfigurations."qemu-${system}".config.system.build.vm;
+      in {
+        packages.runvm = runvm;
+        apps.runvm = {
+          type = "app";
+          program = "${runvm}/bin/run-root-qemu-vm";
+        };
+      });
 }

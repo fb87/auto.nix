@@ -1,5 +1,5 @@
 {
-  description = "Minimal NixOS root partition with an isolated QEMU QM container";
+  description = "NixOS mixed-criticality multi-domain QEMU prototype";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
@@ -12,8 +12,7 @@
         inherit system;
         modules = [
           ./hosts/qemu/configuration.nix
-          ./modules/qm-container.nix
-          ./modules/qm-graphics.nix
+          ./modules/domains.nix
         ];
       };
 
@@ -23,5 +22,6 @@
       };
 
       packages.${system}.runvm = self.nixosConfigurations.qemu.config.system.build.vm;
+
     };
 }

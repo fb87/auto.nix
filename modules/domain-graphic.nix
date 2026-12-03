@@ -1,0 +1,52 @@
+{ config, pkgs, lib, ... }:
+
+{
+  system.stateVersion = "26.11";
+  networking.hostName = "graphic";
+  networking.nameservers = [ "10.0.2.3" ];
+  networking.defaultGateway = "192.168.100.1";
+  networking.useHostResolvConf = lib.mkForce true;
+
+  services.seatd.enable = true;
+  systemd.services.seatd.environment.SEATD_VTBOUND = "0";
+  hardware.graphics.enable = true;
+
+  users.users.root.initialPassword = "graphic";
+  users.users.dao = {
+    isNormalUser = true;
+    extraGroups = [ "seat" "video" "render" "input" "audio" ];
+  };
+
+  environment.systemPackages = with pkgs; [
+    weston firefox foot fuzzel dunst grim kanshi
+    swaylock brightnessctl playerctl wireplumber
+    mesa mesa-demos
+  ];
+  fonts.packages = with pkgs; [ dejavu_fonts liberation_ttf ];
+  fonts.fontconfig.enable = true;
+
+  systemd.tmpfiles.rules = [ "d /run/weston 0700 root root -" ];
+  systemd.services.graphic-session = {
+    description = "QM graphical session";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "seatd.service" "systemd-udev-settle.service" ];
+    wants = [ "seatd.service" ];
+    serviceConfig = {
+      User = "root";
+      Group = "root";
+      RuntimeDirectory = "weston";
+      RuntimeDirectoryMode = "0700";
+      ExecStart = "${pkgs.weston}/bin/weston --backend=drm-backend.so --renderer=pixman --socket=wayland-0 --shell=desktop-shell.so --continue-without-input";
+      Restart = "on-failure";
+      RestartSec = 1;
+    };
+    environment = {
+      PIPEWIRE_REMOTE = "unix:/run/domain-pipewire/pipewire-0";
+      PULSE_SERVER = "unix:/run/domain-pipewire/pulse/native";
+      XDG_RUNTIME_DIR = "/run/weston";
+      WAYLAND_DISPLAY = "wayland-0";
+      XDG_SESSION_TYPE = "wayland";
+      LIBSEAT_BACKEND = "seatd";
+    };
+  };
+}

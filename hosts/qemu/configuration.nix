@@ -19,6 +19,19 @@
   boot.kernelModules = [ "virtio_gpu" ];
 
   virtualisation.graphics = true;
+  networking.useDHCP = true;
+  boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
+  networking.firewall.extraCommands = ''
+    iptables -t nat -A POSTROUTING -s 192.168.100.0/24 -o eth0 -j MASQUERADE
+    iptables -A FORWARD -i ve-graphic -o eth0 -j ACCEPT
+    iptables -A FORWARD -i eth0 -o ve-graphic -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  '';
+  networking.firewall.extraStopCommands = ''
+    iptables -t nat -D POSTROUTING -s 192.168.100.0/24 -o eth0 -j MASQUERADE || true
+    iptables -D FORWARD -i ve-graphic -o eth0 -j ACCEPT || true
+    iptables -D FORWARD -i eth0 -o ve-graphic -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || true
+  '';
+
   virtualisation.qemu.options = [
     "-vga none"
     "-device virtio-gpu-pci"
@@ -26,7 +39,6 @@
   ];
 
   networking.hostName = "root-qemu";
-  networking.useDHCP = true;
   networking.firewall.enable = true;
   networking.firewall.allowedTCPPorts = [ 22 ];
 
@@ -37,6 +49,10 @@
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJNGfya7ay6x1FpliIVPU++OLyXt7ImdFkmRUIjLJ4Ke qemu-root"
   ];
   users.users.root.initialPassword = "root";
+  systemd.tmpfiles.rules = [
+    "d /run/domain-pipewire 0770 root root -"
+  ];
+
   environment.systemPackages = with pkgs; [
     util-linux
     procps
@@ -46,10 +62,7 @@
   documentation.enable = false;
   security.sudo.enable = false;
 
-  # Keep the root partition deliberately free of a desktop stack. Graphics are
-  # configured in the QM partition and only the explicitly shared GPU node is
-  # made available there by modules/qm-graphics.nix.
+  # Keep the root partition deliberately free of a desktop stack.
   services.xserver.enable = false;
-
 
 }

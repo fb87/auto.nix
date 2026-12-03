@@ -36,7 +36,7 @@
 
     config = { ... }:
       {
-        system.stateVersion = "24.11";
+        system.stateVersion = "26.11";
         networking.hostName = "qm";
         networking.useHostResolvConf = lib.mkForce false;
         networking.nameservers = [ "1.1.1.1" ];

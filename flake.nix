@@ -1,7 +1,7 @@
 {
   description = "Minimal NixOS root partition with an isolated QEMU QM container";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-24.11";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
   outputs = { self, nixpkgs }:
     let

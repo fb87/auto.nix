@@ -131,6 +131,39 @@ pkgs.testers.runNixOSTest {
         # The privileged manager socket stays private to the audio domain.
         machine.fail(run("graphic", "ls /run/domain-pipewire | grep -q manager"))
 
+    with subtest("domain-enter: graphic domain-admins get root in other domains"):
+        as_dao = "runuser -u dao --"
+        dao_host_uid = 524288 + 1000
+        for t in ["audio", "network", "peripheral"]:
+            # Command mode: runs as root in the target.
+            out = machine.succeed(run("graphic", f"{as_dao} domain-enter {t} -- echo ENTERED-\\$\\(hostname\\)-UID-\\$\\(id -u\\)"))
+            assert out.strip() == f"ENTERED-{t}-UID-0", f"command mode in {t}: {out!r}"
+            # Interactive mode on a pty (script(1)); input is sent once the
+            # remote shell had time to start.
+            machine.wait_until_succeeds(run(
+                "graphic",
+                f"(sleep 3; echo echo SHELL-\\$\\(hostname\\); sleep 1; echo exit) | {as_dao} timeout 20 script -qec \"domain-enter {t}\" /dev/null | grep -q SHELL-{t}",
+            ), timeout=60)
+            # Root VM journal: per-connection units carry the caller's mapped
+            # uid, and run requests are logged with their command.
+            machine.succeed(f"journalctl --no-pager -b | grep -Eq \"Started domain-enter shell session in the {t} domain .*UID {dao_host_uid}\"")
+            machine.succeed(f"journalctl --no-pager -b -t domain-enter | grep -q \"run in {t} .*-{dao_host_uid}): echo ENTERED\"")
+        # stdin passes through in command mode.
+        out = machine.succeed(run("graphic", f"echo piped-in | {as_dao} domain-enter audio -- cat"))
+        assert out.strip() == "piped-in", repr(out)
+        # Interactive mode refuses piped input instead of losing it.
+        machine.fail(run("graphic", f"echo exit | {as_dao} domain-enter audio"))
+        # Only domain-admins: graphic root and other users are refused.
+        for who in ["", "setpriv --reuid=nobody --regid=nogroup --clear-groups --"]:
+            machine.fail(run("graphic", f"{who} domain-enter audio -- true"))
+        # No way into the root VM or back into graphic, and nothing to tamper with.
+        for t in ["root", "graphic", "../domain-pipewire", "audio.run"]:
+            machine.fail(run("graphic", f"{as_dao} domain-enter {t} -- true"))
+        machine.fail(run("graphic", f"{as_dao} touch /run/domain-enter/x"))
+        machine.fail(run("graphic", "touch /run/domain-enter/x"))
+        for d in ["audio", "network", "peripheral"]:
+            machine.fail(run(d, "test -e /run/domain-enter"))
+
     with subtest("network domain is the gateway for graphic"):
         machine.succeed(run("network", "ip -o -4 addr show dev eth0 | grep -q 10.10.0.2/"))
         machine.succeed(run("network", "ip -o -4 addr show dev lan-graphic | grep -q 192.168.100.1/24"))

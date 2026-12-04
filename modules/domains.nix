@@ -53,6 +53,8 @@ in
     ];
     bindMounts = {
       "/run/domain-pipewire" = { hostPath = "/run/domain-pipewire"; isReadOnly = false; };
+      # domain-enter broker sockets (see hosts/qemu/configuration.nix).
+      "/run/domain-enter" = { hostPath = "/run/domain-enter"; isReadOnly = true; };
       "/dev/dri" = { hostPath = "/dev/dri"; isReadOnly = false; };
       "/dev/input" = { hostPath = "/dev/input"; isReadOnly = false; };
       "/run/udev" = { hostPath = "/run/udev"; isReadOnly = true; };

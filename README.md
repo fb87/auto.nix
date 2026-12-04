@@ -106,3 +106,24 @@ VM's virtiofs store cannot be idmapped. Store files therefore appear as
 `nobody:nogroup` inside the domains, which is fine for a read-only store.
 
 Weston runs as `dao`; only seatd runs as root in the graphic domain.
+
+## Entering other domains from graphic
+
+Members of graphic's `domain-admins` group (e.g. `dao`) can get root in the
+audio, network and peripheral domains:
+
+```sh
+domain-enter                      # list targets
+domain-enter audio                # interactive root shell (needs a terminal)
+domain-enter audio -- systemctl status pipewire   # one command (sh -lc)
+journalctl -b | domain-enter network -- grep -c x # stdin passes through
+```
+
+Domains cannot reach each other's namespaces, so this goes through a broker
+on the root VM: per target, sockets `/run/domain-enter/<target>` (shell, via
+`machinectl shell`) and `<target>.run` (command, via `systemd-run --pipe`),
+owned by graphic's mapped `domain-admins` gid and bind-mounted read-only into
+graphic only. The root VM is deliberately not a target. Each connection runs
+as its own unit named after the caller's pid and uid, and commands are logged
+(`journalctl -t domain-enter` on the root VM). The remote command's exit
+status is not passed back to the caller.

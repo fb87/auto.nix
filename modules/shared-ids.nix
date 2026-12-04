@@ -19,6 +19,10 @@ rec {
   # shared PipeWire/Pulse sockets.
   audioClientsGid = 2001;
 
+  # Group inside the graphic domain allowed to use domain-enter, i.e. to
+  # get a root shell in the audio, network and peripheral domains.
+  domainAdminsGid = 2002;
+
   # NixOS' fixed pipewire uid/gid (config.ids.{uids,gids}.pipewire).
   pipewireId = 323;
 }

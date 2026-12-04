@@ -8,6 +8,48 @@ let
   # as host IDs.
   audioPipewire = toString (hostId "audio" ids.pipewireId);
   graphicAudioClients = toString (hostId "graphic" ids.audioClientsGid);
+
+  # Domains that graphic's domain-admins may enter. The root VM itself is
+  # deliberately not a target: it stays reachable by SSH key only.
+  enterTargets = [ "audio" "network" "peripheral" ];
+
+  enterSocket = t: path: what: {
+    description = "domain-enter ${what} broker for the ${t} domain";
+    wantedBy = [ "sockets.target" ];
+    listenStreams = [ "/run/domain-enter/${path}" ];
+    socketConfig = {
+      Accept = true;
+      MaxConnections = 4;
+      SocketUser = "root";
+      # Named host group for graphic's mapped domain-admins gid: SocketGroup=
+      # resolves names, and machined's vg-graphic-* names only exist while
+      # the container runs.
+      SocketGroup = "graphic-domain-admins";
+      SocketMode = "0660";
+    };
+  };
+
+  enterService = t: what: exec: {
+    description = "domain-enter ${what} in the ${t} domain";
+    requires = [ "container@${t}.service" ];
+    after = [ "container@${t}.service" ];
+    serviceConfig = {
+      StandardInput = "socket";
+      StandardOutput = "socket";
+      StandardError = "socket";
+      ExecStart = exec;
+    };
+  };
+
+  # Reads one command line from the socket, logs it with the connection's
+  # instance name (which carries the caller's uid), and runs it as root in
+  # the target with stdin/stdout passed through.
+  enterRun = t: pkgs.writeShellScript "domain-enter-run-${t}" ''
+    IFS= read -r cmd || exit 2
+    ${pkgs.util-linux}/bin/logger -t domain-enter "run in ${t} (connection $1): $cmd"
+    exec ${config.systemd.package}/bin/systemd-run -M ${t} --quiet --wait --pipe --collect \
+      -- /run/current-system/sw/bin/sh -lc "$cmd"
+  '';
 in
 {
   imports = [
@@ -84,7 +126,31 @@ in
     "d /run/domain-pipewire/pulse 0750 ${audioPipewire} ${audioPipewire} -"
     "a+ /run/domain-pipewire - - - - g:${graphicAudioClients}:x,d:g:${graphicAudioClients}:rw"
     "a+ /run/domain-pipewire/pulse - - - - g:${graphicAudioClients}:x,d:g:${graphicAudioClients}:rw"
+    "d /run/domain-enter 0750 root graphic-domain-admins -"
   ];
+
+  # domain-enter broker. Per target, two sockets in /run/domain-enter, which
+  # is bind-mounted read-only into the graphic domain:
+  #   <target>      interactive root shell (`machinectl shell` on a pty)
+  #   <target>.run  one command: the first line received is run with
+  #                 `sh -lc` (login environment) via `systemd-run --pipe`;
+  #                 stdin/stdout pass through
+  # Access is limited to graphic's domain-admins group (mapped host gid).
+  # systemd names every connection's service after the caller's pid and uid,
+  # and run requests are logged, so the journal records who did what where.
+  users.groups.graphic-domain-admins.gid = hostId "graphic" ids.domainAdminsGid;
+
+  systemd.sockets = lib.listToAttrs (lib.concatMap (t: [
+    (lib.nameValuePair "domain-enter-${t}" (enterSocket t "${t}" "shell"))
+    (lib.nameValuePair "domain-enter-${t}-run" (enterSocket t "${t}.run" "command"))
+  ]) enterTargets);
+
+  systemd.services = lib.listToAttrs (lib.concatMap (t: [
+    (lib.nameValuePair "domain-enter-${t}@" (enterService t "shell session"
+      "${pkgs.socat}/bin/socat STDIO EXEC:'${config.systemd.package}/bin/machinectl shell root@${t}',pty,setsid,ctty,stderr,sane"))
+    (lib.nameValuePair "domain-enter-${t}-run@" (enterService t "command"
+      "${enterRun t} %i"))
+  ]) enterTargets);
 
   # Device nodes are root-owned on the host and appear as nobody inside a
   # user namespace. Grant each owning domain's mapped users access; the

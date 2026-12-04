@@ -20,6 +20,10 @@ nix flake check
 nix build .#nixosConfigurations.qemu.config.system.build.vm
 ```
 
+`nix flake check` builds and runs the VM test for the current system only.
+CI (`.github/workflows/check.yml`) runs it on x86_64-linux with KVM for every
+push to `main` and every pull request.
+
 Run the VM with a visible QEMU window:
 
 ```sh

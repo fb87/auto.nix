@@ -36,9 +36,27 @@ systemctl -M graphic status graphic-session
 systemctl -M audio status pipewire
 ```
 
-The graphic domain uses a private veth (`192.168.100.2`) and routes through
-the network domain at `192.168.100.1`. The network domain owns forwarding and
-NAT policy, while the root retains the QEMU uplink. DNS is explicitly set to
-QEMU's `10.0.2.3` resolver. This gateway path is boot-tested: all four domains
-start, graphic reaches the network gateway, DNS resolves, and HTTPS connectivity
-works. PipeWire remains exposed through its explicit shared Unix socket.
+Network topology:
+
+```
+graphic (192.168.100.2) ── br-graphic ── lan-graphic (192.168.100.1)
+                          (root bridge,      network domain
+                           no root address)  NAT + forward policy
+                                             eth0 (10.10.0.2)
+                                               │
+                                     root ve-network (10.10.0.1)
+                                     NAT for 10.10.0.2 only ── uplink
+```
+
+The network domain has its own network namespace and owns graphic's
+forwarding policy and NAT. The root keeps the QEMU uplink and SSH, NATs only
+the network domain's uplink address, has no address on the graphic segment,
+and refuses new connections from `ve-network`. Audio and peripheral have no
+network path.
+
+`nix flake check` runs a VM test that checks this path (graphic reaches an
+outside node through both NAT hops), that the root cannot reach or be reached
+from the domains, and the device isolation of each domain. The test has no
+internet access, so DNS and HTTPS through QEMU's resolver (`10.0.2.3`) are
+only exercised in the interactive VM. PipeWire remains exposed through its
+explicit shared Unix socket.

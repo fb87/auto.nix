@@ -1,24 +1,40 @@
 { config, pkgs, lib, ... }:
 
+# Network domain: the gateway for the graphic domain.
+#   eth0         uplink to the root (10.10.0.2, root is 10.10.0.1)
+#   lan-graphic  graphic segment on br-graphic (192.168.100.1/24)
+# Forwarding policy and NAT for graphic live here; the root only sees
+# traffic already masqueraded as 10.10.0.2.
 {
   system.stateVersion = "26.11";
   networking.hostName = "network";
-  networking.useDHCP = lib.mkForce true;
-  boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
+  networking.useHostResolvConf = lib.mkForce true;
+
+  networking.nat = {
+    enable = true;
+    internalInterfaces = [ "lan-graphic" ];
+    externalInterface = "eth0";
+  };
+
   networking.firewall = {
     enable = true;
-    allowedTCPPorts = [ 22 ];
+    # Own chain so firewall reloads stay idempotent.
     extraCommands = ''
-      iptables -A FORWARD -i eth0 -o uplink -j ACCEPT
-      iptables -A FORWARD -i uplink -o eth0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-      iptables -t nat -A POSTROUTING -s 192.168.100.0/24 -o uplink -j MASQUERADE
+      iptables -w -N domain-fwd 2>/dev/null || iptables -w -F domain-fwd
+      iptables -w -D FORWARD -j domain-fwd 2>/dev/null || true
+      iptables -w -I FORWARD -j domain-fwd
+      iptables -w -A domain-fwd -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+      iptables -w -A domain-fwd -i lan-graphic -d 10.10.0.1 -j DROP
+      iptables -w -A domain-fwd -i lan-graphic -o eth0 -j ACCEPT
+      iptables -w -A domain-fwd -j DROP
     '';
     extraStopCommands = ''
-      iptables -D FORWARD -i eth0 -o uplink -j ACCEPT || true
-      iptables -D FORWARD -i uplink -o eth0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || true
-      iptables -t nat -D POSTROUTING -s 192.168.100.0/24 -o uplink -j MASQUERADE || true
+      iptables -w -D FORWARD -j domain-fwd 2>/dev/null || true
+      iptables -w -F domain-fwd 2>/dev/null || true
+      iptables -w -X domain-fwd 2>/dev/null || true
     '';
   };
+
   services.openssh.enable = false;
-  environment.systemPackages = with pkgs; [ iproute2 nftables bind ];
+  environment.systemPackages = with pkgs; [ iproute2 iptables bind ];
 }

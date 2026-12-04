@@ -19,16 +19,26 @@
 
   virtualisation.graphics = true;
   networking.useDHCP = true;
-  boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
+  networking.dhcpcd.denyInterfaces = [ "br-graphic" "lan-graphic" ];
+
+  # L2-only bridge joining the graphic and network domains. The root keeps
+  # no IPv4 or IPv6 address on it, so it cannot reach the graphic domain.
+  networking.bridges.br-graphic.interfaces = [ ];
+  boot.kernel.sysctl = {
+    "net.ipv6.conf.br-graphic.disable_ipv6" = 1;
+    "net.ipv6.conf.lan-graphic.disable_ipv6" = 1;
+    "net.ipv6.conf.vb-graphic.disable_ipv6" = 1;
+  };
+
+  # The root only provides upstream NAT for the network domain's uplink.
+  networking.nat = {
+    enable = true;
+    internalInterfaces = [ "ve-network" ];
+  };
+  # Domains may not open connections to the root itself. nixos-fw is
+  # flushed on every firewall start, so inserting here is idempotent.
   networking.firewall.extraCommands = ''
-    iptables -t nat -A POSTROUTING -s 192.168.100.0/24 -o eth0 -j MASQUERADE
-    iptables -A FORWARD -i ve-graphic -o eth0 -j ACCEPT
-    iptables -A FORWARD -i eth0 -o ve-graphic -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-  '';
-  networking.firewall.extraStopCommands = ''
-    iptables -t nat -D POSTROUTING -s 192.168.100.0/24 -o eth0 -j MASQUERADE || true
-    iptables -D FORWARD -i ve-graphic -o eth0 -j ACCEPT || true
-    iptables -D FORWARD -i eth0 -o ve-graphic -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || true
+    ip46tables -w -I nixos-fw 1 -i ve-network -m conntrack --ctstate NEW -j nixos-fw-refuse
   '';
 
   virtualisation.qemu.options = [

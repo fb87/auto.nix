@@ -33,8 +33,9 @@ in
     memory = "1G";
     tasks = 512;
     privateNetwork = true;
-    hostAddress = "192.168.100.1";
-    localAddress = "192.168.100.2";
+    # Graphic segment: bridged to the network domain, no root address on it.
+    hostBridge = "br-graphic";
+    localAddress = "192.168.100.2/24";
     allowedDevices = [
       { node = "char-drm"; modifier = "rw"; }
       { node = "char-input"; modifier = "rw"; }
@@ -62,7 +63,14 @@ in
   containers.network = mkDomain {
     memory = "256M";
     tasks = 256;
-    privateNetwork = false;
+    privateNetwork = true;
+    # Uplink to the root (root side is ve-network).
+    hostAddress = "10.10.0.1";
+    localAddress = "10.10.0.2";
+    extraVeths.lan-graphic = {
+      hostBridge = "br-graphic";
+      localAddress = "192.168.100.1/24";
+    };
     config = import ./domain-network.nix;
   };
 

@@ -10,6 +10,9 @@ pkgs.testers.runNixOSTest {
     virtualisation.memorySize = 2048;
   };
 
+  # Stands in for the internet on the root's uplink (vlan 1, 192.168.1.2).
+  nodes.outside = { ... }: { };
+
   testScript = ''
     def run(domain, cmd):
         return f"nixos-container run {domain} -- sh -c '{cmd}'"
@@ -20,6 +23,7 @@ pkgs.testers.runNixOSTest {
         return run(domain, f"exec 3<{path}")
 
     start_all()
+    outside.wait_for_unit("multi-user.target")
     machine.wait_for_unit("multi-user.target")
     for d in ["graphic", "audio", "network", "peripheral"]:
         machine.wait_for_unit(f"container@{d}.service")
@@ -55,5 +59,29 @@ pkgs.testers.runNixOSTest {
     with subtest("input devices are only granted to graphic"):
         for d in ["audio", "network", "peripheral"]:
             machine.fail(run(d, "ls /dev/input/event* >/dev/null 2>&1"))
+
+    with subtest("network domain is the gateway for graphic"):
+        machine.succeed(run("network", "ip -o -4 addr show dev eth0 | grep -q 10.10.0.2/"))
+        machine.succeed(run("network", "ip -o -4 addr show dev lan-graphic | grep -q 192.168.100.1/24"))
+        machine.succeed(run("network", "test $(cat /proc/sys/net/ipv4/ip_forward) = 1"))
+        machine.succeed(run("graphic", "ip route show default | grep -q \"via 192.168.100.1 dev eth0\""))
+        machine.wait_until_succeeds(run("graphic", "ping -c1 -W2 192.168.100.1"), timeout=30)
+        # graphic -> network (NAT) -> root (NAT) -> outside
+        machine.wait_until_succeeds(run("graphic", "ping -c1 -W2 192.168.1.2"), timeout=30)
+        machine.succeed(run("network", "ping -c1 -W2 192.168.1.2"))
+
+    with subtest("root is not reachable from or on the graphic segment"):
+        machine.fail("ip -o addr show dev br-graphic | grep -q inet")
+        machine.fail("ip -o addr show dev lan-graphic | grep -q inet")
+        machine.fail("ping -c1 -W2 192.168.100.2")
+        machine.fail(run("graphic", "ping -c1 -W2 10.10.0.1"))
+        machine.fail(run("graphic", "ping -c1 -W2 192.168.1.1"))
+        machine.fail(run("network", "ping -c1 -W2 10.10.0.1"))
+        machine.fail(run("network", "ping -c1 -W2 192.168.1.1"))
+
+    with subtest("other domains have no network path"):
+        for d in ["audio", "peripheral"]:
+            machine.fail(run(d, "ping -c1 -W2 192.168.1.2"))
+            machine.fail(run(d, "ping -c1 -W2 192.168.100.1"))
   '';
 }

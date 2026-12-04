@@ -4,7 +4,7 @@
   system.stateVersion = "26.11";
   networking.hostName = "graphic";
   networking.nameservers = [ "10.0.2.3" ];
-  networking.defaultGateway = "192.168.100.1";
+  networking.defaultGateway = { address = "192.168.100.1"; interface = "eth0"; };
   networking.useHostResolvConf = lib.mkForce true;
 
   services.seatd.enable = true;

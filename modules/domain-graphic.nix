@@ -14,7 +14,10 @@ in
   systemd.services.seatd.environment.SEATD_VTBOUND = "0";
   hardware.graphics.enable = true;
 
-  users.users.root.initialPassword = "graphic";
+  # No passwords: root is locked, and the session runs as dao. The domain
+  # is administered from the root VM (nixos-container / machinectl).
+  users.mutableUsers = false;
+  users.allowNoPasswordLogin = true;
   # Same gid as in the audio domain; grants access to the shared sockets.
   users.groups.audio-clients.gid = ids.audioClientsGid;
   users.users.dao = {
@@ -30,20 +33,22 @@ in
   fonts.packages = with pkgs; [ dejavu_fonts liberation_ttf ];
   fonts.fontconfig.enable = true;
 
-  systemd.tmpfiles.rules = [ "d /run/weston 0700 root root -" ];
+  # Weston runs unprivileged; seatd (root) hands it DRM and input fds.
   systemd.services.graphic-session = {
     description = "QM graphical session";
     wantedBy = [ "multi-user.target" ];
-    after = [ "seatd.service" "systemd-udev-settle.service" ];
-    wants = [ "seatd.service" ];
+    after = [ "seatd.service" ];
+    requires = [ "seatd.service" ];
     serviceConfig = {
-      User = "root";
-      Group = "root";
+      User = "dao";
+      Group = "users";
+      SupplementaryGroups = [ "seat" "video" "render" "input" "audio-clients" ];
       RuntimeDirectory = "weston";
       RuntimeDirectoryMode = "0700";
       ExecStart = "${pkgs.weston}/bin/weston --backend=drm-backend.so --renderer=pixman --socket=wayland-0 --shell=desktop-shell.so --continue-without-input";
       Restart = "on-failure";
       RestartSec = 1;
+      NoNewPrivileges = true;
     };
     environment = {
       PIPEWIRE_REMOTE = "/run/domain-pipewire/pipewire-0";

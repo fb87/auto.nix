@@ -7,7 +7,6 @@ pkgs.testers.runNixOSTest {
       ../hosts/qemu/configuration.nix
       ../modules/domains.nix
     ];
-    virtualisation.memorySize = 2048;
   };
 
   # Stands in for the internet on the root's uplink (vlan 1, 192.168.1.2).
@@ -33,7 +32,21 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("systemctl -M graphic is-active seatd", timeout=60)
         machine.wait_until_succeeds("systemctl -M graphic is-active graphic-session", timeout=60)
         machine.wait_until_succeeds("systemctl -M audio is-active pipewire.socket", timeout=60)
-        machine.wait_until_succeeds(run("graphic", "test -S /run/weston/wayland-0"), timeout=60)
+        machine.wait_until_succeeds(run("graphic", "runuser -u dao -- test -S /run/weston/wayland-0"), timeout=60)
+
+    with subtest("nothing runs as root that does not need to"):
+        machine.succeed(run("graphic", "pgrep -u dao -x weston"))
+        machine.fail(run("graphic", "pgrep -u root -x weston"))
+
+    with subtest("logins and root filesystem"):
+        machine.succeed("findmnt -n -o FSTYPE / | grep -qx tmpfs")
+        machine.fail("systemctl cat getty@tty1.service | grep -q autologin")
+        machine.succeed("grep -qx \"PasswordAuthentication no\" /etc/ssh/sshd_config")
+        # Domain accounts are locked (the root VM's own root password is
+        # replaced by the test framework, so it is checked at eval time).
+        for d in ["graphic", "audio", "network", "peripheral"]:
+            machine.succeed(run(d, "getent shadow root | cut -d: -f2 | grep -q ^[!*]"))
+        machine.succeed(run("graphic", "getent shadow dao | cut -d: -f2 | grep -q ^[!*]"))
 
     with subtest("graphic domain owns DRM"):
         machine.succeed(can_open("graphic", "/dev/dri/card0"))

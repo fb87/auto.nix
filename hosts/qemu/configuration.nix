@@ -8,12 +8,12 @@
 
   system.stateVersion = "26.11";
 
-  fileSystems."/" = {
-    device = "tmpfs";
-    fsType = "tmpfs";
-  };
+  # Stateless root: qemu-vm.nix mounts a tmpfs as / when there is no disk
+  # image, so nothing survives a reboot and no root-qemu.qcow2 is created.
+  virtualisation.diskImage = null;
+  # Room for the domains' memory limits (graphic alone may use 1G).
+  virtualisation.memorySize = 2048;
 
-  boot.loader.grub.device = "/dev/vda";
   boot.initrd.kernelModules = [ "virtio_gpu" ];
   boot.kernelModules = [ "virtio_gpu" ];
 
@@ -56,13 +56,16 @@
   networking.firewall.enable = true;
   networking.firewall.allowedTCPPorts = [ 22 ];
 
-  services.openssh.enable = true;
-  services.getty.autologinUser = "root";
-
+  # Root access is by SSH key only: no console autologin and no password.
+  services.openssh = {
+    enable = true;
+    settings.PasswordAuthentication = false;
+    settings.KbdInteractiveAuthentication = false;
+  };
+  users.mutableUsers = false;
   users.users.root.openssh.authorizedKeys.keys = [
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJNGfya7ay6x1FpliIVPU++OLyXt7ImdFkmRUIjLJ4Ke qemu-root"
   ];
-  users.users.root.initialPassword = "root";
   systemd.tmpfiles.rules = [
     # Owned by the audio domain's pipewire user (fixed NixOS uid) and the
     # cross-domain audio-clients group; see modules/shared-ids.nix.

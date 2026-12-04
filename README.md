@@ -2,8 +2,8 @@
 
 This flake prototypes a mixed-criticality layout with separate systemd-nspawn
 containers for the graphic, audio, network, and peripheral domains. Disk
-partitions are intentionally omitted: the QEMU root uses a temporary root
-filesystem.
+partitions are intentionally omitted: the QEMU root is a tmpfs
+(`virtualisation.diskImage = null`), so no state survives a reboot.
 
 The root domain owns boot, SSH, container lifecycle, and resource limits. The
 graphic domain owns Weston and the virtual DRM/input devices. The audio domain
@@ -26,7 +26,14 @@ Run the VM with a visible QEMU window:
 QEMU_NET_OPTS='hostfwd=tcp:127.0.0.1:2222-:22' nix run .#runvm
 ```
 
-The root SSH key is `.secrets/qemu-root` when present. Inspect domains with:
+There is no console login and no password anywhere: the root VM accepts only
+the SSH key `.secrets/qemu-root`, and domain accounts are locked. Log in with:
+
+```sh
+ssh -i .secrets/qemu-root -p 2222 root@127.0.0.1
+```
+
+Inspect domains from the root VM with:
 
 ```sh
 systemctl status container@graphic.service container@audio.service \
@@ -67,6 +74,9 @@ socket-activated from dedicated units owned by `pipewire:audio-clients`
 (`0660`, directory `0750`). The `audio-clients` gid is fixed in
 `modules/shared-ids.nix` and defined in both domains, since containers share
 the host's user namespace; graphic users in that group (e.g. `dao`) can play
-audio, others cannot. The privileged `pipewire-0-manager` socket stays in the
+audio, others cannot. Weston runs as `dao`; only seatd runs as root in the
+graphic domain. Root inside a domain is still trusted with that domain's
+shared resources: without user namespaces it can always assume the
+`pipewire` uid or `audio-clients` gid. The privileged `pipewire-0-manager` socket stays in the
 audio domain's private `/run/pipewire`. The VM test plays a stream from
 graphic and checks that the ALSA device in the audio domain is running.

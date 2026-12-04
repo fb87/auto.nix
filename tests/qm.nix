@@ -19,8 +19,11 @@ pkgs.testers.runNixOSTest {
     users.users.root.openssh.authorizedKeys.keys = [ sshKeys.snakeOilPublicKey ];
     # The configuration the deploy test switches to: identical except for
     # the audio domain, so only that domain should restart.
+    # Audio and graphic change; audio restarts, graphic (restartIfChanged =
+    # false) keeps running until restarted explicitly.
     specialisation.audio-v2.configuration = {
       containers.audio.config.environment.etc."domain-generation".text = "audio-v2";
+      containers.graphic.config.environment.etc."domain-generation".text = "graphic-v2";
     };
   };
 
@@ -75,6 +78,83 @@ pkgs.testers.runNixOSTest {
             machine.succeed(run(d, f"grep -Eq \"^ +0 +{base} +65536$\" /proc/self/uid_map"))
         machine.succeed(f"pgrep -u {bases['graphic']} -x seatd")
         machine.succeed(f"pgrep -u {bases['graphic'] + 1000} -x weston")
+
+    with subtest("domains are hardened: no new privileges, syscall filter, address families"):
+        # nixos-container run enters the namespaces with nsenter and so does
+        # not inherit the domain's restrictions; check the domain's own PID 1
+        # and run probes as children of it (as domain-enter does).
+        def inside(d, cmd):
+            return f"systemd-run -M {d} --wait --pipe --quiet -- /run/current-system/sw/bin/bash -lc '{cmd}'"
+        for d in ["graphic", "audio", "network", "peripheral"]:
+            status = machine.succeed(run(d, "grep -E \"^(NoNewPrivs|Seccomp):\" /proc/1/status"))
+            assert "NoNewPrivs:\t1" in status, f"{d}: {status!r}"
+            assert "Seccomp:\t2" in status, f"{d}: {status!r}"
+        # IP sockets only where there is a network path; AF_UNIX everywhere.
+        for d, ip in [("graphic", True), ("network", True), ("audio", False), ("peripheral", False)]:
+            out = machine.succeed(inside(d, "{ exec 3<>/dev/tcp/127.0.0.1/9; } 2>&1; true"))
+            if ip:
+                assert "Connection refused" in out, f"{d}: {out!r}"
+            else:
+                assert "Address family not supported" in out, f"{d}: {out!r}"
+            machine.succeed(inside(d, "systemctl is-system-running --wait | grep -Eqx \"running|degraded\""))
+        # The settings come from the per-domain .nspawn files (the syscall
+        # deny list cannot be told apart behaviourally: those calls also fail
+        # for lack of host capabilities in a user namespace).
+        machine.succeed("grep -qx \"RestrictAddressFamilies=AF_UNIX AF_NETLINK\" /etc/systemd/nspawn/audio.nspawn")
+        machine.succeed("grep -qx \"SystemCallFilter=~@clock @cpu-emulation @debug @module @obsolete @raw-io @swap\" /etc/systemd/nspawn/audio.nspawn")
+
+    with subtest("resource limits are applied to the domains' cgroups"):
+        def cg(d):
+            return "/sys/fs/cgroup" + machine.succeed(
+                f"systemctl show -p ControlGroup --value container@{d}.service").strip()
+        expected = {
+            # domain: (memory.max, memory.low, pids.max, cpu.weight, cpuset, oom_score_adj)
+            "graphic": (str(1 << 30), "0", "512", "100", "0", "0"),
+            "audio": (str(256 << 20), str(128 << 20), "256", "1000", "1", "-500"),
+            "network": (str(256 << 20), "0", "256", "200", "0", "-200"),
+            "peripheral": (str(256 << 20), "0", "256", "50", "0", "300"),
+        }
+        machine.succeed("test $(nproc) -eq 2")
+        for d, (mem, low, pids, weight, cpus, oom) in expected.items():
+            base = cg(d)
+            got = machine.succeed(
+                f"cat {base}/memory.max {base}/memory.low {base}/pids.max {base}/cpu.weight {base}/cpuset.cpus.effective"
+            ).split()
+            assert got == [mem, low, pids, weight, cpus], f"{d}: {got}"
+            assert machine.succeed(run(d, "cat /proc/1/oom_score_adj")).strip() == oom, d
+
+    with subtest("audio keeps its reserved CPU while graphic is saturated"):
+        import time
+        def usage(d):
+            return int(machine.succeed(f"grep ^usage_usec {cg(d)}/cpu.stat").split()[1])
+        burn = "/run/current-system/sw/bin/timeout {} /run/current-system/sw/bin/sh -c \"while :; do :; done\""
+        for i in [1, 2]:
+            machine.succeed(f"systemd-run -M graphic --collect --unit=burn{i} -- {burn.format(12)}")
+        machine.sleep(1)
+        a0, g0, t0 = usage("audio"), usage("graphic"), time.monotonic()
+        machine.succeed(f"systemd-run -M audio --wait --collect --quiet -- {burn.format(4)} || true")
+        a1, g1, t1 = usage("audio"), usage("graphic"), time.monotonic()
+        audio_s, graphic_s, elapsed = (a1 - a0) / 1e6, (g1 - g0) / 1e6, t1 - t0
+        print(f"over {elapsed:.2f}s: audio used {audio_s:.2f}s CPU, graphic {graphic_s:.2f}s")
+        # Audio gets (nearly) all of its CPU despite two busy loops in graphic,
+        # and graphic stays confined to one CPU.
+        assert audio_s >= 3.2, f"audio got only {audio_s:.2f}s of ~4s"
+        assert graphic_s <= elapsed * 1.1 + 0.2, f"graphic used {graphic_s:.2f}s in {elapsed:.2f}s"
+        for i in [1, 2]:
+            machine.execute(f"systemctl -M graphic stop burn{i}.service")
+
+    with subtest("a crashed domain is restarted, the others keep running"):
+        def inv(d):
+            return machine.succeed(f"systemctl show -p InvocationID --value container@{d}.service").strip()
+        before = {d: inv(d) for d in ["graphic", "audio", "network", "peripheral"]}
+        machine.succeed("systemctl kill -s KILL container@audio.service")
+        machine.wait_until_succeeds(
+            f"systemctl is-active container@audio.service && test $(systemctl show -p InvocationID --value container@audio.service) != {before['audio']}",
+            timeout=60,
+        )
+        machine.wait_until_succeeds("systemctl -M audio is-active pipewire.socket", timeout=60)
+        for d in ["graphic", "network", "peripheral"]:
+            assert inv(d) == before[d], f"{d} restarted"
 
     with subtest("logins and root filesystem"):
         machine.succeed("findmnt -n -o FSTYPE / | grep -qx tmpfs")
@@ -252,11 +332,18 @@ pkgs.testers.runNixOSTest {
         before = invocations()
         deploy = "deploy --host 192.168.1.1 --port 22 --key /etc/deploy-key"
 
-        # Preview: only the audio domain would restart, nothing changes yet.
+        # Preview: only the audio domain would restart; graphic changed but is
+        # listed as not restarted; nothing changes yet.
         out = outside.succeed(f"{deploy} --action dry-activate {target} 2>&1")
-        assert "container@audio.service" in out, out
+        # switch-to-configuration reports a container restart as stop + start
+        # and a skipped one as "would NOT stop the following changed units".
+        lines = out.splitlines()
+        acting = [l for l in lines if any(f"would {v} " in l for v in ("stop", "start", "restart"))]
+        skipped = [l for l in lines if "would NOT" in l]
+        assert any("container@audio.service" in l for l in acting), out
+        assert any("container@graphic.service" in l for l in skipped), out
         for d in ["graphic", "network", "peripheral"]:
-            assert f"container@{d}.service" not in out, out
+            assert not any(f"container@{d}.service" in l for l in acting), out
         assert invocations() == before
         machine.fail(run("audio", "test -e /etc/domain-generation"))
 
@@ -269,7 +356,12 @@ pkgs.testers.runNixOSTest {
         after = invocations()
         assert after["audio"] != before["audio"], "audio domain was not restarted"
         for d in ["graphic", "network", "peripheral"]:
-            assert after[d] == before[d], f"{d} domain restarted although unchanged"
+            assert after[d] == before[d], f"{d} domain restarted by the switch"
+        # Graphic's change applies only when it is restarted explicitly.
+        machine.fail(run("graphic", "test -e /etc/domain-generation"))
+        machine.succeed("systemctl restart container@graphic.service")
+        machine.wait_until_succeeds(run("graphic", "grep -qx graphic-v2 /etc/domain-generation"), timeout=60)
+        machine.wait_until_succeeds("systemctl -M graphic is-active graphic-session", timeout=60)
 
         # The system still works after the switch: graphic can play audio.
         machine.wait_until_succeeds(

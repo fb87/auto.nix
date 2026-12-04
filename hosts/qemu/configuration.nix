@@ -107,6 +107,8 @@ in
   # Room for the domains' memory limits (graphic alone may use 1G) and for
   # evaluating and building the configuration in the VM (self-deploy).
   virtualisation.memorySize = 4096;
+  # Two CPUs: CPU 1 is reserved for the audio domain (modules/domains.nix).
+  virtualisation.cores = 2;
 
   boot.initrd.kernelModules = [ "virtio_gpu" ];
   boot.kernelModules = [ "virtio_gpu" ];

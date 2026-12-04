@@ -121,6 +121,38 @@ user (`0660`). The privileged `pipewire-0-manager` socket stays in the audio
 domain's private `/run/pipewire`. The VM test plays a stream from graphic and
 checks that the ALSA device in the audio domain is running.
 
+## Hardening and resources
+
+Each domain is defined once in `modules/domains.nix` (container, cgroup
+resources and nspawn settings together).
+
+Hardening, applied through per-domain `/etc/systemd/nspawn/<name>.nspawn`
+files, which systemd-nspawn reads for each machine:
+
+| Domain | Socket families | Also, in every domain |
+|---|---|---|
+| graphic, network | `AF_UNIX AF_NETLINK AF_INET AF_INET6` | no new privileges; syscall deny list `@clock @cpu-emulation @debug @module @obsolete @raw-io @swap` on top of nspawn's default filter |
+| audio, peripheral | `AF_UNIX AF_NETLINK` | |
+
+These apply to processes started by the domain's own systemd (services,
+`domain-enter`, `systemd-run -M`). `nixos-container run` on the root VM enters
+a domain's namespaces with `nsenter` and is not subject to them.
+
+Resources and health (set on the `container@<domain>` units; nspawn ignores
+`--property=` for NixOS containers because they run with `--keep-unit`):
+
+| Domain | CPUs | CPU weight | Memory max / protected | OOM score | Restart on config change |
+|---|---|---|---|---|---|
+| audio | 1 (reserved) | 1000 | 256M / 128M | -500 | yes |
+| network | 0 | 200 | 256M / – | -200 | yes |
+| graphic | 0 | 100 | 1G / – | 0 | no: `systemctl restart container@graphic` |
+| peripheral | 0 | 50 | 256M / – | 300 | yes |
+
+The VM has two CPUs; CPU 1 is reserved for audio, so audio keeps its CPU while
+other domains are saturated (the VM test burns two loops in graphic and checks
+audio still gets nearly all of its CPU time). A crashed domain is restarted
+after 2 s, up to 5 times in 2 minutes; the other domains are unaffected.
+
 ## User namespaces
 
 Each domain runs in its own user namespace with a fixed range

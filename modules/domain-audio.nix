@@ -4,7 +4,7 @@
   system.stateVersion = "26.11";
   networking.hostName = "audio";
   networking.useHostResolvConf = lib.mkForce true;
-  hardware.pulseaudio.enable = false;
+  services.pulseaudio.enable = false;
   services.pipewire = {
     enable = true;
     systemWide = true;

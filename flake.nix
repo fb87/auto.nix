@@ -30,6 +30,9 @@
       let
         runvm = qemuConfigurations."qemu-${system}".config.system.build.vm;
       in {
+        checks.multi-domain = import ./tests/qm.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+        };
         packages.runvm = runvm;
         apps.runvm = {
           type = "app";

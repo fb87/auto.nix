@@ -51,9 +51,10 @@ in
   containers.audio = mkDomain {
     memory = "256M";
     tasks = 256;
-    allowedDevices = [ { node = "char-snd"; modifier = "rw"; } ];
+    allowedDevices = [ { node = "char-alsa"; modifier = "rw"; } ];
     bindMounts = {
       "/run/domain-pipewire" = { hostPath = "/run/domain-pipewire"; isReadOnly = false; };
+      "/dev/snd" = { hostPath = "/dev/snd"; isReadOnly = false; };
     };
     config = import ./domain-audio.nix;
   };
@@ -69,8 +70,7 @@ in
     memory = "256M";
     tasks = 256;
     allowedDevices = [
-      { node = "char-usb"; modifier = "rw"; }
-      { node = "char-input"; modifier = "rw"; }
+      { node = "char-usb_device"; modifier = "rw"; }
     ];
     bindMounts = {
       "/dev/bus/usb" = { hostPath = "/dev/bus/usb"; isReadOnly = false; };

@@ -14,7 +14,6 @@
   };
 
   boot.loader.grub.device = "/dev/vda";
-  boot.kernelParams = [ "console=ttyS0" ];
   boot.initrd.kernelModules = [ "virtio_gpu" ];
   boot.kernelModules = [ "virtio_gpu" ];
 
@@ -35,7 +34,12 @@
   virtualisation.qemu.options = [
     "-vga none"
     "-device virtio-gpu-pci"
-    "-display gtk"
+    # Sound card for the audio domain. USB controllers come from qemu-vm.nix.
+    # No explicit -display: QEMU picks GTK when available, and NixOS tests
+    # run headless with the same options.
+    "-audiodev none,id=snd0"
+    "-device ich9-intel-hda"
+    "-device hda-duplex,audiodev=snd0"
   ];
 
   networking.hostName = "root-qemu";

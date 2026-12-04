@@ -1,7 +1,10 @@
 { config, lib, ... }:
 
 let
+  ids = import ./shared-ids.nix;
+
   mkDomain = {
+    name,
     memory,
     cpu ? "100%",
     tasks ? 256,
@@ -24,12 +27,20 @@ let
         "--property=MemoryMax=${memory}"
         "--property=TasksMax=${toString tasks}"
         "--property=CPUQuota=${cpu}"
+        # Own user namespace with a fixed range (see shared-ids.nix). Passed
+        # directly instead of via `privateUsers`, which would also idmap the
+        # /nix/store bind mount; virtiofs (the VM's store) cannot be idmapped.
+        # The store then appears as nobody:nogroup inside, which is fine for
+        # a read-only store.
+        "--private-users=${toString ids.userns.${name}}"
+        "--private-users-ownership=auto"
       ] ++ extraFlags;
       inherit config;
     };
 in
 {
   containers.graphic = mkDomain {
+    name = "graphic";
     memory = "1G";
     tasks = 512;
     privateNetwork = true;
@@ -50,6 +61,7 @@ in
   };
 
   containers.audio = mkDomain {
+    name = "audio";
     memory = "256M";
     tasks = 256;
     allowedDevices = [ { node = "char-alsa"; modifier = "rw"; } ];
@@ -63,6 +75,7 @@ in
   };
 
   containers.network = mkDomain {
+    name = "network";
     memory = "256M";
     tasks = 256;
     privateNetwork = true;
@@ -77,6 +90,7 @@ in
   };
 
   containers.peripheral = mkDomain {
+    name = "peripheral";
     memory = "256M";
     tasks = 256;
     allowedDevices = [

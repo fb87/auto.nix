@@ -70,13 +70,35 @@ Audio is shared through `/run/domain-pipewire`, bind-mounted into the audio
 and graphic domains only. The audio domain's PipeWire declares
 `/run/domain-pipewire/pipewire-0` as an extra native-protocol socket and
 pipewire-pulse adds `/run/domain-pipewire/pulse/native`; both are
-socket-activated from dedicated units owned by `pipewire:audio-clients`
-(`0660`, directory `0750`). The `audio-clients` gid is fixed in
-`modules/shared-ids.nix` and defined in both domains, since containers share
-the host's user namespace; graphic users in that group (e.g. `dao`) can play
-audio, others cannot. Weston runs as `dao`; only seatd runs as root in the
-graphic domain. Root inside a domain is still trusted with that domain's
-shared resources: without user namespaces it can always assume the
-`pipewire` uid or `audio-clients` gid. The privileged `pipewire-0-manager` socket stays in the
-audio domain's private `/run/pipewire`. The VM test plays a stream from
-graphic and checks that the ALSA device in the audio domain is running.
+socket-activated from dedicated units owned by the audio domain's `pipewire`
+user (`0660`). The privileged `pipewire-0-manager` socket stays in the audio
+domain's private `/run/pipewire`. The VM test plays a stream from graphic and
+checks that the ALSA device in the audio domain is running.
+
+## User namespaces
+
+Each domain runs in its own user namespace with a fixed range
+(`modules/shared-ids.nix`): container uid/gid N is host uid/gid
+`base + N`, with bases `0x80000` (graphic), `0x90000` (audio), `0xA0000`
+(network) and `0xB0000` (peripheral). Root inside a domain is an unprivileged
+host user and has no authority over files owned by other domains or the root.
+
+Cross-domain resources are therefore granted to mapped host IDs explicitly:
+
+- `/run/domain-pipewire` is owned by audio's `pipewire` (`0x90000 + 323`). An
+  ACL lets graphic's `audio-clients` group (`0x80000 + 2001`) traverse it, and
+  a default ACL gives that group rw on the sockets audio creates there. Graphic
+  users in `audio-clients` (e.g. `dao`) can play audio; graphic root cannot
+  connect without joining that group, and no one in graphic, root included,
+  can replace, remove or chmod the sockets, even by assuming uid 323.
+- Device nodes are root-owned on the host, so udev rules on the root VM add
+  ACLs for the owning domain's mapped users (DRM/input → graphic root, ALSA →
+  audio root and `pipewire`, USB → peripheral root). The cgroup device rules
+  still apply on top.
+
+`--private-users` is passed to nspawn directly instead of through the NixOS
+`privateUsers` option, which would also idmap the `/nix/store` bind mount; the
+VM's virtiofs store cannot be idmapped. Store files therefore appear as
+`nobody:nogroup` inside the domains, which is fine for a read-only store.
+
+Weston runs as `dao`; only seatd runs as root in the graphic domain.

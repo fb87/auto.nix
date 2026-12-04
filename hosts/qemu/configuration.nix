@@ -1,5 +1,14 @@
 { config, pkgs, lib, modulesPath, ... }:
 
+let
+  ids = import ../../modules/shared-ids.nix;
+  inherit (ids) hostId;
+  setfacl = "${pkgs.acl}/bin/setfacl";
+  # Audio domain's pipewire user/group and graphic's audio-clients group,
+  # as host IDs.
+  audioPipewire = toString (hostId "audio" ids.pipewireId);
+  graphicAudioClients = toString (hostId "graphic" ids.audioClientsGid);
+in
 {
   imports = [
     (modulesPath + "/profiles/qemu-guest.nix")
@@ -66,14 +75,32 @@
   users.users.root.openssh.authorizedKeys.keys = [
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJNGfya7ay6x1FpliIVPU++OLyXt7ImdFkmRUIjLJ4Ke qemu-root"
   ];
+  # Shared PipeWire directory: owned by the audio domain's pipewire user.
+  # The graphic domain's audio-clients group may traverse it, and a default
+  # ACL gives it rw on the sockets the audio domain creates there. Nobody
+  # in graphic (root included) maps to the owner, so it cannot replace them.
   systemd.tmpfiles.rules = [
-    # Owned by the audio domain's pipewire user (fixed NixOS uid) and the
-    # cross-domain audio-clients group; see modules/shared-ids.nix.
-    "d /run/domain-pipewire 0750 ${toString config.ids.uids.pipewire} ${toString (import ../../modules/shared-ids.nix).audioClientsGid} -"
+    "d /run/domain-pipewire 0750 ${audioPipewire} ${audioPipewire} -"
+    "d /run/domain-pipewire/pulse 0750 ${audioPipewire} ${audioPipewire} -"
+    "a+ /run/domain-pipewire - - - - g:${graphicAudioClients}:x,d:g:${graphicAudioClients}:rw"
+    "a+ /run/domain-pipewire/pulse - - - - g:${graphicAudioClients}:x,d:g:${graphicAudioClients}:rw"
   ];
+
+  # Device nodes are root-owned on the host and appear as nobody inside a
+  # user namespace. Grant each owning domain's mapped users access; the
+  # containers' cgroup device rules still apply on top.
+  services.udev.extraRules = let
+    grant = users: ''RUN+="${setfacl} -m ${lib.concatMapStringsSep "," (u: "u:${toString u}:rw") users} $env{DEVNAME}"'';
+  in ''
+    SUBSYSTEM=="drm", KERNEL=="card[0-9]*|renderD[0-9]*", ENV{DEVNAME}=="?*", ${grant [ (hostId "graphic" 0) ]}
+    SUBSYSTEM=="input", KERNEL=="event[0-9]*", ENV{DEVNAME}=="?*", ${grant [ (hostId "graphic" 0) ]}
+    SUBSYSTEM=="sound", ENV{DEVNAME}=="?*", ${grant [ (hostId "audio" 0) (hostId "audio" ids.pipewireId) ]}
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{DEVNAME}=="?*", ${grant [ (hostId "peripheral" 0) ]}
+  '';
 
   environment.systemPackages = with pkgs; [
     util-linux
+    acl
     procps
     iproute2
   ];

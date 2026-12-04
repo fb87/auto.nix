@@ -25,7 +25,11 @@ pkgs.testers.runNixOSTest {
     outside.wait_for_unit("multi-user.target")
     machine.wait_for_unit("multi-user.target")
     for d in ["graphic", "audio", "network", "peripheral"]:
-        machine.wait_for_unit(f"container@{d}.service")
+        try:
+            machine.wait_for_unit(f"container@{d}.service")
+        except Exception:
+            print(machine.execute(f"journalctl -b --no-pager -u container@{d}.service | tail -60")[1])
+            raise
     machine.succeed("machinectl status graphic audio network peripheral")
 
     with subtest("domain services are running"):
@@ -37,6 +41,14 @@ pkgs.testers.runNixOSTest {
     with subtest("nothing runs as root that does not need to"):
         machine.succeed(run("graphic", "pgrep -u dao -x weston"))
         machine.fail(run("graphic", "pgrep -u root -x weston"))
+
+    with subtest("each domain runs in its own user namespace"):
+        bases = {"graphic": 524288, "audio": 589824, "network": 655360, "peripheral": 720896}
+        for d, base in bases.items():
+            # Container uid 0 is host uid <base>.
+            machine.succeed(run(d, f"grep -Eq \"^ +0 +{base} +65536$\" /proc/self/uid_map"))
+        machine.succeed(f"pgrep -u {bases['graphic']} -x seatd")
+        machine.succeed(f"pgrep -u {bases['graphic'] + 1000} -x weston")
 
     with subtest("logins and root filesystem"):
         machine.succeed("findmnt -n -o FSTYPE / | grep -qx tmpfs")
@@ -76,29 +88,40 @@ pkgs.testers.runNixOSTest {
     with subtest("graphic reaches audio only via the shared PipeWire sockets"):
         pw = "/run/domain-pipewire/pipewire-0"
         pulse = "unix:/run/domain-pipewire/pulse/native"
+        as_dao = "runuser -u dao --"
+        as_nobody = "setpriv --reuid=nobody --regid=nogroup --clear-groups --"
+        # Even graphic root posing as audio's pipewire uid/gid is a different
+        # host user, so it is not the owner of the shared directory or sockets.
+        as_fake_pipewire = "setpriv --reuid=323 --regid=323 --clear-groups --"
         # Native protocol: graphic sees the audio domain's PipeWire core.
         machine.wait_until_succeeds(
-            run("graphic", f"timeout 10 pw-dump -r {pw} | grep -q PipeWire:Interface:Core"),
+            run("graphic", f"{as_dao} timeout 10 pw-dump -r {pw} | grep -q PipeWire:Interface:Core"),
             timeout=90,
         )
         # Pulse protocol: graphic sees the ALSA sink owned by the audio domain.
         machine.wait_until_succeeds(
-            run("graphic", f"timeout 10 pactl -s {pulse} list short sinks | grep -q alsa_output"),
+            run("graphic", f"{as_dao} timeout 10 pactl -s {pulse} list short sinks | grep -q alsa_output"),
             timeout=90,
         )
         # A stream from graphic reaches the sound card in the audio domain.
-        machine.succeed(run("graphic", f"timeout 6 pacat -s {pulse} /dev/zero >/dev/null 2>&1 &"))
+        machine.succeed(run("graphic", f"{as_dao} timeout 6 pacat -s {pulse} /dev/zero >/dev/null 2>&1 &"))
         machine.wait_until_succeeds(
             run("audio", "grep -q RUNNING /proc/asound/card0/pcm0p/sub0/status"), timeout=5
         )
-        # Unprivileged access is decided by audio-clients membership.
-        as_dao = "runuser -u dao --"
-        as_nobody = "setpriv --reuid=nobody --regid=nogroup --clear-groups --"
-        machine.succeed(run("graphic", f"{as_dao} timeout 10 pw-dump -r {pw} | grep -q PipeWire:Interface:Core"))
-        machine.succeed(run("graphic", f"{as_dao} timeout 10 pactl -s {pulse} info"))
+        # Access is decided by graphic's audio-clients group, not by root.
         machine.fail(run("graphic", f"{as_nobody} timeout 10 pw-dump -r {pw}"))
         machine.fail(run("graphic", f"{as_nobody} timeout 10 pactl -s {pulse} info"))
-        machine.fail(run("graphic", f"{as_dao} touch /run/domain-pipewire/x"))
+        machine.fail(run("graphic", f"timeout 10 pactl -s {pulse} info"))
+        for who in [as_dao, "", as_fake_pipewire]:
+            machine.fail(run("graphic", f"{who} touch /run/domain-pipewire/x"))
+            machine.fail(run("graphic", f"{who} rm -f /run/domain-pipewire/pipewire-0"))
+            machine.fail(run("graphic", f"{who} chmod 0666 /run/domain-pipewire/pipewire-0"))
+        machine.succeed("test -S /run/domain-pipewire/pipewire-0")
+        # Host view: owned by audio's pipewire (589824+323); graphic's
+        # audio-clients (524288+2001) holds an inherited rw ACL entry.
+        for sock in ["/run/domain-pipewire/pipewire-0", "/run/domain-pipewire/pulse/native"]:
+            machine.succeed(f"stat -c %u:%g {sock} | grep -qx 590147:590147")
+            machine.succeed(f"getfacl -n {sock} | grep -qx group:526289:rw-")
         # The privileged manager socket stays owner-only (no group/other write).
         machine.succeed(run("audio", "find /run/pipewire/pipewire-0-manager -user pipewire ! -perm /022 | grep -q ."))
         # The audio domain's sockets exist nowhere else.

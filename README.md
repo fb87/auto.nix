@@ -1,5 +1,17 @@
 # NixOS multi-domain QEMU prototype
 
+## Layout
+
+- `modules/auto-nix/` (`nixosModules.default`): the generic machinery, driven
+  by options: `autoNix.domains.<name>` (containers, user namespaces,
+  resources, hardening, device grants), `autoNix.audioSharing` (PipeWire
+  shared from one domain to others) and `autoNix.domainEnter` (the
+  `domain-enter` broker). Other hosts import this module.
+- `hosts/qemu/`: the QEMU prototype built on it: root VM and network
+  topology (`configuration.nix`), the four domains (`domains.nix`,
+  `domains/*.nix`) and self-deployment (`self-deploy.nix`).
+- `pkgs/`: `deploy` and the `domain-enter` client. `tests/qm.nix`: the VM test.
+
 This flake prototypes a mixed-criticality layout with separate systemd-nspawn
 containers for the graphic, audio, network, and peripheral domains. Disk
 partitions are intentionally omitted: the QEMU root is a tmpfs
@@ -65,7 +77,7 @@ can also change and switch the system from inside it:
 
 ```sh
 ssh -i .secrets/qemu-root -p 2222 root@127.0.0.1
-vi /etc/nixos/modules/domain-audio.nix
+vi /etc/nixos/hosts/qemu/domains/audio.nix
 nixos-rebuild switch --flake /etc/nixos#qemu-$(uname -m)-linux
 ```
 
@@ -123,8 +135,10 @@ checks that the ALSA device in the audio domain is running.
 
 ## Hardening and resources
 
-Each domain is defined once in `modules/domains.nix` (container, cgroup
-resources and nspawn settings together).
+Each domain is defined once, as `autoNix.domains.<name>` in
+`hosts/qemu/domains.nix` (container, cgroup resources, nspawn settings and
+device grants together); `modules/auto-nix/domains.nix` turns that into
+containers, units and udev rules.
 
 Hardening, applied through per-domain `/etc/systemd/nspawn/<name>.nspawn`
 files, which systemd-nspawn reads for each machine:
@@ -156,7 +170,8 @@ after 2 s, up to 5 times in 2 minutes; the other domains are unaffected.
 ## User namespaces
 
 Each domain runs in its own user namespace with a fixed range
-(`modules/shared-ids.nix`): container uid/gid N is host uid/gid
+(`autoNix.domains.<name>.uidBase` in `hosts/qemu/domains.nix`): container
+uid/gid N is host uid/gid
 `base + N`, with bases `0x80000` (graphic), `0x90000` (audio), `0xA0000`
 (network) and `0xB0000` (peripheral). Root inside a domain is an unprivileged
 host user and has no authority over files owned by other domains or the root.

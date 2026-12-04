@@ -8,7 +8,6 @@ pkgs.testers.runNixOSTest {
   nodes.machine = { ... }: {
     imports = [
       ../hosts/qemu/configuration.nix
-      ../modules/domains.nix
       selfDeploy
     ];
     # The plain configuration the in-VM self-deploy evaluation must match.
@@ -387,9 +386,9 @@ pkgs.testers.runNixOSTest {
 
         # Edit the audio domain: the build plan now rebuilds that domain.
         machine.succeed(
-            "sed -i 's|^  networking.hostName = \"audio\";|&\\n  environment.etc.\"self-deployed\".text = \"yes\";|' /etc/nixos/modules/domain-audio.nix"
+            "sed -i 's|^  networking.hostName = \"audio\";|&\\n  environment.etc.\"self-deployed\".text = \"yes\";|' /etc/nixos/hosts/qemu/domains/audio.nix"
         )
-        machine.succeed("grep -q self-deployed /etc/nixos/modules/domain-audio.nix")
+        machine.succeed("grep -q self-deployed /etc/nixos/hosts/qemu/domains/audio.nix")
         plan = machine.succeed(f"nix build --offline --dry-run '{attr}' 2>&1")
         assert "nixos-system-audio" in plan, plan
         for d in ["graphic", "network", "peripheral"]:
@@ -399,7 +398,7 @@ pkgs.testers.runNixOSTest {
         machine.shutdown()
         machine.start()
         machine.wait_for_unit("multi-user.target")
-        machine.succeed("grep -q self-deployed /etc/nixos/modules/domain-audio.nix")
+        machine.succeed("grep -q self-deployed /etc/nixos/hosts/qemu/domains/audio.nix")
         machine.succeed("systemctl show -p ConditionResult --value nixos-config-seed.service | grep -qx no")
   '';
 }

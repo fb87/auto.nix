@@ -9,7 +9,7 @@
   outputs = { self, nixpkgs, flake-utils }:
     let
       systems = [ "aarch64-linux" "x86_64-linux" ];
-      # Seeded into the root VM's editable /etc/nixos (modules/self-deploy.nix),
+      # Seeded into the root VM's editable /etc/nixos (hosts/qemu/self-deploy.nix),
       # with every locked input so it evaluates offline in the VM.
       selfDeploy = {
         autoNix.selfDeploy = {
@@ -21,7 +21,6 @@
         inherit system;
         modules = [
           ./hosts/qemu/configuration.nix
-          ./modules/domains.nix
           selfDeploy
         ];
       };
@@ -31,6 +30,9 @@
       }) systems);
     in
     {
+      # Generic domain machinery for other hosts (see modules/auto-nix).
+      nixosModules.default = ./modules/auto-nix;
+
       nixosConfigurations = qemuConfigurations // {
         qemu = qemuConfigurations."qemu-aarch64-linux";
       };

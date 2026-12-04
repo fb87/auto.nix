@@ -37,6 +37,27 @@ the SSH key `.secrets/qemu-root`, and domain accounts are locked. Log in with:
 ssh -i .secrets/qemu-root -p 2222 root@127.0.0.1
 ```
 
+## Changing the configuration
+
+All domains are declared in the root VM's configuration, so one deploy
+updates everything. Edit the flake, then push and activate it over SSH:
+
+```sh
+nix run .#deploy -- --action dry-activate   # preview: which units/domains restart
+nix run .#deploy                            # build, copy, set profile, switch
+```
+
+`deploy` builds `.#nixosConfigurations.qemu-<this system>`, copies it with
+`nix copy`, and runs `switch-to-configuration` on the root VM (defaults:
+`127.0.0.1:2222`, key `.secrets/qemu-root`; see `deploy --help`). It can also
+take a prebuilt system path. A domain restarts only if its own configuration
+changed; the others keep running. Nothing inside the VM can change the
+system: domains have a read-only store and `domain-enter` cannot target the
+root VM. The root is a tmpfs, so a switched configuration lasts until the
+next reboot; rebuild the VM image (`nix run .#runvm`) to make it the default.
+The VM test switches to a configuration that changes only the audio domain
+and checks that no other domain restarts.
+
 Inspect domains from the root VM with:
 
 ```sh

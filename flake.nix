@@ -28,12 +28,17 @@
     }
     // flake-utils.lib.eachSystem systems (system:
       let
+        pkgs = nixpkgs.legacyPackages.${system};
         runvm = qemuConfigurations."qemu-${system}".config.system.build.vm;
+        deploy = pkgs.callPackage ./pkgs/deploy.nix { };
       in {
-        checks.multi-domain = import ./tests/qm.nix {
-          pkgs = nixpkgs.legacyPackages.${system};
-        };
+        checks.multi-domain = import ./tests/qm.nix { inherit pkgs; };
         packages.runvm = runvm;
+        packages.deploy = deploy;
+        apps.deploy = {
+          type = "app";
+          program = "${deploy}/bin/deploy";
+        };
         apps.runvm = {
           type = "app";
           program = "${runvm}/bin/run-root-qemu-vm";

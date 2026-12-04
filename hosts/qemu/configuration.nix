@@ -62,6 +62,9 @@ in
   # Stateless root: qemu-vm.nix mounts a tmpfs as / when there is no disk
   # image, so nothing survives a reboot and no root-qemu.qcow2 is created.
   virtualisation.diskImage = null;
+  # QEMU boots the kernel directly; there is no bootloader to install, and
+  # GRUB would fail on the tmpfs root during `switch-to-configuration switch`.
+  boot.loader.grub.enable = false;
   # Room for the domains' memory limits (graphic alone may use 1G).
   virtualisation.memorySize = 2048;
 

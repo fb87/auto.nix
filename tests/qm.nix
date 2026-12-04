@@ -1,4 +1,7 @@
 { pkgs }:
+let
+  sshKeys = import "${pkgs.path}/nixos/tests/ssh-keys.nix" pkgs;
+in
 pkgs.testers.runNixOSTest {
   name = "multi-domain-isolation";
 
@@ -7,12 +10,30 @@ pkgs.testers.runNixOSTest {
       ../hosts/qemu/configuration.nix
       ../modules/domains.nix
     ];
+    # Test-only deploy key (RFC 9500 test key from nixpkgs).
+    users.users.root.openssh.authorizedKeys.keys = [ sshKeys.snakeOilPublicKey ];
+    # The configuration the deploy test switches to: identical except for
+    # the audio domain, so only that domain should restart.
+    specialisation.audio-v2.configuration = {
+      containers.audio.config.environment.etc."domain-generation".text = "audio-v2";
+    };
   };
 
-  # Stands in for the internet on the root's uplink (vlan 1, 192.168.1.2).
-  nodes.outside = { ... }: { };
+  # Stands in for the internet on the root's uplink (vlan 1, 192.168.1.2)
+  # and for the developer machine that deploys to the root VM.
+  nodes.outside = { nodes, ... }: {
+    environment.systemPackages = [ (pkgs.callPackage ../pkgs/deploy.nix { }) ];
+    environment.etc."deploy-key" = {
+      source = sshKeys.snakeOilPrivateKey;
+      mode = "0600";
+    };
+    # The prebuilt configuration to deploy must be in this node's store.
+    system.extraDependencies = [
+      nodes.machine.specialisation.audio-v2.configuration.system.build.toplevel
+    ];
+  };
 
-  testScript = ''
+  testScript = { nodes, ... }: ''
     def run(domain, cmd):
         return f"nixos-container run {domain} -- sh -c '{cmd}'"
 
@@ -187,5 +208,45 @@ pkgs.testers.runNixOSTest {
         for d in ["audio", "peripheral"]:
             machine.fail(run(d, "ping -c1 -W2 192.168.1.2"))
             machine.fail(run(d, "ping -c1 -W2 192.168.100.1"))
+
+    # Changes system state, so it runs last.
+    with subtest("deploy: switching the root VM restarts only changed domains"):
+        target = "${nodes.machine.specialisation.audio-v2.configuration.system.build.toplevel}"
+        domains = ["graphic", "audio", "network", "peripheral"]
+        def invocations():
+            return {
+                d: machine.succeed(f"systemctl show -p InvocationID --value container@{d}.service").strip()
+                for d in domains
+            }
+        before = invocations()
+        deploy = "deploy --host 192.168.1.1 --port 22 --key /etc/deploy-key"
+
+        # Preview: only the audio domain would restart, nothing changes yet.
+        out = outside.succeed(f"{deploy} --action dry-activate {target} 2>&1")
+        assert "container@audio.service" in out, out
+        for d in ["graphic", "network", "peripheral"]:
+            assert f"container@{d}.service" not in out, out
+        assert invocations() == before
+        machine.fail(run("audio", "test -e /etc/domain-generation"))
+
+        # Switch: copy, set the system profile, activate.
+        outside.succeed(f"{deploy} {target}")
+        machine.succeed(f"test $(readlink -f /run/current-system) = {target}")
+        machine.succeed(f"test $(readlink -f /nix/var/nix/profiles/system) = {target}")
+        machine.wait_for_unit("container@audio.service")
+        machine.wait_until_succeeds(run("audio", "grep -qx audio-v2 /etc/domain-generation"), timeout=60)
+        after = invocations()
+        assert after["audio"] != before["audio"], "audio domain was not restarted"
+        for d in ["graphic", "network", "peripheral"]:
+            assert after[d] == before[d], f"{d} domain restarted although unchanged"
+
+        # The system still works after the switch: graphic can play audio.
+        machine.wait_until_succeeds(
+            run("graphic", "runuser -u dao -- timeout 10 pactl -s unix:/run/domain-pipewire/pulse/native list short sinks | grep -q alsa_output"),
+            timeout=90,
+        )
+
+        # Without the key, nothing can be deployed.
+        outside.fail("ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@192.168.1.1 true")
   '';
 }

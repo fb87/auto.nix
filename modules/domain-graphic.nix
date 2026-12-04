@@ -19,7 +19,7 @@
 
   environment.systemPackages = with pkgs; [
     weston firefox foot fuzzel dunst grim kanshi
-    swaylock brightnessctl playerctl wireplumber
+    swaylock brightnessctl playerctl wireplumber pipewire pulseaudio
     mesa mesa-demos
   ];
   fonts.packages = with pkgs; [ dejavu_fonts liberation_ttf ];
@@ -41,7 +41,7 @@
       RestartSec = 1;
     };
     environment = {
-      PIPEWIRE_REMOTE = "unix:/run/domain-pipewire/pipewire-0";
+      PIPEWIRE_REMOTE = "/run/domain-pipewire/pipewire-0";
       PULSE_SERVER = "unix:/run/domain-pipewire/pulse/native";
       XDG_RUNTIME_DIR = "/run/weston";
       WAYLAND_DISPLAY = "wayland-0";

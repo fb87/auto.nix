@@ -11,8 +11,7 @@ owns PipeWire and ALSA. The network domain is the network gateway prototype,
 and the peripheral domain owns USB/udev access.
 
 This is not a safety-certified implementation. Device access and cross-domain
-interfaces are still experimental, and the current QEMU prototype does not yet
-implement a production socket broker between graphic and audio domains.
+interfaces are still experimental.
 
 ## Build and test
 
@@ -58,5 +57,12 @@ network path.
 outside node through both NAT hops), that the root cannot reach or be reached
 from the domains, and the device isolation of each domain. The test has no
 internet access, so DNS and HTTPS through QEMU's resolver (`10.0.2.3`) are
-only exercised in the interactive VM. PipeWire remains exposed through its
-explicit shared Unix socket.
+only exercised in the interactive VM.
+
+Audio is shared through `/run/domain-pipewire`, bind-mounted into the audio
+and graphic domains only. The audio domain's PipeWire declares
+`/run/domain-pipewire/pipewire-0` as an extra native-protocol socket and
+pipewire-pulse adds `/run/domain-pipewire/pulse/native`; both are
+socket-activated. The privileged `pipewire-0-manager` socket stays in the
+audio domain's private `/run/pipewire`. The VM test plays a stream from
+graphic and checks that the ALSA device in the audio domain is running.

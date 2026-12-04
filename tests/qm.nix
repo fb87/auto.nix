@@ -60,6 +60,31 @@ pkgs.testers.runNixOSTest {
         for d in ["audio", "network", "peripheral"]:
             machine.fail(run(d, "ls /dev/input/event* >/dev/null 2>&1"))
 
+    with subtest("graphic reaches audio only via the shared PipeWire sockets"):
+        pw = "/run/domain-pipewire/pipewire-0"
+        pulse = "unix:/run/domain-pipewire/pulse/native"
+        # Native protocol: graphic sees the audio domain's PipeWire core.
+        machine.wait_until_succeeds(
+            run("graphic", f"timeout 10 pw-dump -r {pw} | grep -q PipeWire:Interface:Core"),
+            timeout=90,
+        )
+        # Pulse protocol: graphic sees the ALSA sink owned by the audio domain.
+        machine.wait_until_succeeds(
+            run("graphic", f"timeout 10 pactl -s {pulse} list short sinks | grep -q alsa_output"),
+            timeout=90,
+        )
+        # A stream from graphic reaches the sound card in the audio domain.
+        machine.succeed(run("graphic", f"timeout 6 pacat -s {pulse} /dev/zero >/dev/null 2>&1 &"))
+        machine.wait_until_succeeds(
+            run("audio", "grep -q RUNNING /proc/asound/card0/pcm0p/sub0/status"), timeout=5
+        )
+        # The audio domain's sockets exist nowhere else.
+        for d in ["network", "peripheral"]:
+            machine.fail(run(d, "test -e /run/domain-pipewire"))
+        machine.fail(run("graphic", "test -e /run/pipewire/pipewire-0"))
+        # The privileged manager socket stays private to the audio domain.
+        machine.fail(run("graphic", "ls /run/domain-pipewire | grep -q manager"))
+
     with subtest("network domain is the gateway for graphic"):
         machine.succeed(run("network", "ip -o -4 addr show dev eth0 | grep -q 10.10.0.2/"))
         machine.succeed(run("network", "ip -o -4 addr show dev lan-graphic | grep -q 192.168.100.1/24"))

@@ -56,6 +56,8 @@ in
     bindMounts = {
       "/run/domain-pipewire" = { hostPath = "/run/domain-pipewire"; isReadOnly = false; };
       "/dev/snd" = { hostPath = "/dev/snd"; isReadOnly = false; };
+      # WirePlumber's ALSA monitor enumerates cards through the udev database.
+      "/run/udev" = { hostPath = "/run/udev"; isReadOnly = true; };
     };
     config = import ./domain-audio.nix;
   };

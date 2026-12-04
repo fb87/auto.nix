@@ -31,3 +31,45 @@ jobs:
       # the multi-domain isolation VM test.
       - name: nix flake check
         run: nix flake check -L --show-trace
+
+      # Prove the VM test actually ran: read its stored build log (present
+      # whether flake check just built it or not) and require every subtest
+      # declared in tests/qm.nix to have finished. Results go to the job
+      # summary so a green run shows what was tested.
+      - name: Verify VM test ran
+        if: always()
+        run: |
+          check=.#checks.x86_64-linux.multi-domain
+          nix log "$check" | sed -E 's/\x1b\[[0-9;]*m//g' > vm-test.log || true
+
+          expected=$(grep -c 'with subtest(' tests/qm.nix)
+          finished=$(grep -c '(finished: subtest: ' vm-test.log || true)
+          failures=$(grep -c '^\[[0-9.]*s\] !!! ' vm-test.log || true)
+          script_line=$(grep -m1 'test script finished in' vm-test.log || true)
+
+          {
+            echo "## Multi-domain VM test (x86_64-linux)"
+            echo
+            echo "- Store path: \`$(nix eval --raw "$check.outPath")\`"
+            echo "- Subtests finished: **$finished / $expected**"
+            echo "- Failure markers: **$failures**"
+            echo "- ${script_line:-test script did not finish}"
+            echo
+            echo '| Time | Subtest |'
+            echo '|---|---|'
+            sed -nE 's/^\[([0-9.]+s)\] \(finished: subtest: (.*), in ([0-9.]+ seconds)\)$/| \3 | \2 |/p' vm-test.log
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
+
+          if [ -z "$script_line" ] || [ "$failures" -ne 0 ] || [ "$finished" -ne "$expected" ]; then
+            echo "::error::VM test did not run to completion ($finished/$expected subtests, $failures failures)"
+            exit 1
+          fi
+
+      - name: Upload VM test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vm-test-x86_64-linux
+          path: vm-test.log
+          if-no-files-found: warn

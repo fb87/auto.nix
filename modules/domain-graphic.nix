@@ -6,7 +6,8 @@ let
   # Client for the root VM's domain-enter broker.
   #   domain-enter <target>                 interactive root shell
   #   domain-enter <target> -- <command>    run one command (via sh -lc);
-  #                                         stdin/stdout pass through
+  #                                         stdin/stdout pass through and the
+  #                                         command's exit status is returned
   domain-enter = pkgs.writeShellApplication {
     name = "domain-enter";
     runtimeInputs = [ pkgs.socat pkgs.coreutils ];
@@ -42,7 +43,27 @@ let
       [ -S "$sock" ] || { echo "domain-enter: no such target or no access: $target" >&2; usage; }
       # First line is the command, the rest is its stdin. After stdin ends,
       # wait for the remote side to finish instead of socat's 0.5s default.
-      { printf '%s\n' "$cmd"; [ -t 0 ] || cat; } | socat -t 86400 - "UNIX-CONNECT:$sock"
+      # The reply is the raw output followed by a fixed 23-byte trailer
+      # "\0DOMAIN-ENTER-EXIT:NNN\n": stream all but the last 23 bytes, and
+      # read the trailer from a copy of the stream.
+      tmp=$(mktemp -d)
+      trap 'rm -rf "$tmp"' EXIT
+      mkfifo "$tmp/stream"
+      tail -c 23 < "$tmp/stream" | tr -d '\000' > "$tmp/status" &
+      tailer=$!
+      { printf '%s\n' "$cmd"; [ -t 0 ] || cat; } \
+        | socat -t 86400 - "UNIX-CONNECT:$sock" \
+        | tee "$tmp/stream" \
+        | head -c -23 || true
+      wait "$tailer" || true
+      trailer=$(cat "$tmp/status")
+      case "$trailer" in
+        DOMAIN-ENTER-EXIT:[0-9][0-9][0-9])
+          exit $((10#''${trailer#DOMAIN-ENTER-EXIT:})) ;;
+        *)
+          echo "domain-enter: connection to $target failed or ended without an exit status" >&2
+          exit 255 ;;
+      esac
     '';
   };
 in

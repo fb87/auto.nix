@@ -167,5 +167,6 @@ on the root VM: per target, sockets `/run/domain-enter/<target>` (shell, via
 owned by graphic's mapped `domain-admins` gid and bind-mounted read-only into
 graphic only. The root VM is deliberately not a target. Each connection runs
 as its own unit named after the caller's pid and uid, and commands are logged
-(`journalctl -t domain-enter` on the root VM). The remote command's exit
-status is not passed back to the caller.
+(`journalctl -t domain-enter` on the root VM). In command mode the remote
+command's exit status is returned (sent as a fixed trailer after the output,
+which the client strips); remote stderr arrives on stdout.

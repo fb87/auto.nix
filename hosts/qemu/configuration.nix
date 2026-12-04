@@ -43,12 +43,18 @@ let
 
   # Reads one command line from the socket, logs it with the connection's
   # instance name (which carries the caller's uid), and runs it as root in
-  # the target with stdin/stdout passed through.
+  # the target with stdin/stdout passed through. Afterwards it appends a
+  # fixed 23-byte trailer, "\0DOMAIN-ENTER-EXIT:NNN\n", carrying the exit
+  # status (systemd-run --wait returns the remote command's status); the
+  # client strips it and exits with that status.
   enterRun = t: pkgs.writeShellScript "domain-enter-run-${t}" ''
     IFS= read -r cmd || exit 2
     ${pkgs.util-linux}/bin/logger -t domain-enter "run in ${t} (connection $1): $cmd"
-    exec ${config.systemd.package}/bin/systemd-run -M ${t} --quiet --wait --pipe --collect \
-      -- /run/current-system/sw/bin/sh -lc "$cmd"
+    rc=0
+    ${config.systemd.package}/bin/systemd-run -M ${t} --quiet --wait --pipe --collect \
+      -- /run/current-system/sw/bin/sh -lc "$cmd" || rc=$?
+    ${pkgs.util-linux}/bin/logger -t domain-enter "run in ${t} (connection $1): exit $rc"
+    printf '\0DOMAIN-ENTER-EXIT:%03d\n' "$rc"
   '';
 in
 {

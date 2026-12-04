@@ -177,6 +177,16 @@ pkgs.testers.runNixOSTest {
         # stdin passes through in command mode.
         out = machine.succeed(run("graphic", f"echo piped-in | {as_dao} domain-enter audio -- cat"))
         assert out.strip() == "piped-in", repr(out)
+        # The remote exit status comes back; output is passed through byte
+        # for byte, without the status trailer.
+        for cmd, rc in [("true", 0), ("false", 1), ("exit 42", 42), ("exit 255", 255)]:
+            out = machine.succeed(run("graphic", f"{as_dao} domain-enter network -- {cmd}; echo RC=$?"))
+            assert out.strip().endswith(f"RC={rc}"), f"{cmd}: {out!r}"
+        out = machine.succeed(run("graphic", f"{as_dao} domain-enter audio -- printf abc"))
+        assert out == "abc", repr(out)
+        out = machine.succeed(run("graphic", f"{as_dao} domain-enter audio -- head -c 100000 /dev/zero | wc -c"))
+        assert out.strip() == "100000", repr(out)
+        machine.succeed(f"journalctl --no-pager -b -t domain-enter | grep -q \"run in network .*-{dao_host_uid}): exit 42\"")
         # Interactive mode refuses piped input instead of losing it.
         machine.fail(run("graphic", f"echo exit | {as_dao} domain-enter audio"))
         # Only domain-admins: graphic root and other users are refused.

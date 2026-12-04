@@ -187,6 +187,22 @@ pkgs.testers.runNixOSTest {
         out = machine.succeed(run("graphic", f"{as_dao} domain-enter audio -- head -c 100000 /dev/zero | wc -c"))
         assert out.strip() == "100000", repr(out)
         machine.succeed(f"journalctl --no-pager -b -t domain-enter | grep -q \"run in network .*-{dao_host_uid}): exit 42\"")
+        # stdout and stderr arrive separately.
+        both = "\"echo to-out; echo to-err >&2; echo more-out\""
+        out = machine.succeed(run("graphic", f"{as_dao} domain-enter audio -- {both} 2>/dev/null"))
+        assert out == "to-out\nmore-out\n", repr(out)
+        out = machine.succeed(run("graphic", f"{as_dao} domain-enter audio -- {both} 2>&1 >/dev/null"))
+        assert out == "to-err\n", repr(out)
+        # Commands may also write to /dev/stdout and /dev/stderr by path.
+        paths = "\"echo via-out > /dev/stdout; echo via-err > /dev/stderr\""
+        out = machine.succeed(run("graphic", f"{as_dao} domain-enter peripheral -- {paths} 2>/tmp/err.txt; cat /tmp/err.txt"))
+        assert out == "via-out\nvia-err\n", repr(out)
+        # Large binary output on both streams survives intact.
+        out = machine.succeed(run("graphic",
+            f"{as_dao} domain-enter audio -- \"head -c 300000 /dev/urandom > /tmp/r; cat /tmp/r >&2; sha256sum < /tmp/r\" 2>/tmp/err.bin"
+            " | cut -d\" \" -f1; sha256sum < /tmp/err.bin | cut -d\" \" -f1"))
+        lines = out.split()
+        assert len(lines) == 2 and lines[0] == lines[1], repr(out)
         # Interactive mode refuses piped input instead of losing it.
         machine.fail(run("graphic", f"echo exit | {as_dao} domain-enter audio"))
         # Only domain-admins: graphic root and other users are refused.

@@ -6,7 +6,8 @@ let
   # Client for the root VM's domain-enter broker.
   #   domain-enter <target>                 interactive root shell
   #   domain-enter <target> -- <command>    run one command (via sh -lc);
-  #                                         stdin/stdout pass through and the
+  #                                         stdin, stdout and stderr pass
+  #                                         through separately and the
   #                                         command's exit status is returned
   domain-enter = pkgs.writeShellApplication {
     name = "domain-enter";
@@ -43,27 +44,31 @@ let
       [ -S "$sock" ] || { echo "domain-enter: no such target or no access: $target" >&2; usage; }
       # First line is the command, the rest is its stdin. After stdin ends,
       # wait for the remote side to finish instead of socat's 0.5s default.
-      # The reply is the raw output followed by a fixed 23-byte trailer
-      # "\0DOMAIN-ENTER-EXIT:NNN\n": stream all but the last 23 bytes, and
-      # read the trailer from a copy of the stream.
-      tmp=$(mktemp -d)
-      trap 'rm -rf "$tmp"' EXIT
-      mkfifo "$tmp/stream"
-      tail -c 23 < "$tmp/stream" | tr -d '\000' > "$tmp/status" &
-      tailer=$!
+      # The reply is framed (see the broker in hosts/qemu/configuration.nix):
+      # "o|e <len>" headers each followed by exactly <len> bytes for stdout
+      # or stderr, then "x <status>". `read` takes one byte at a time from a
+      # pipe and dd with bs=<len> never reads more than <len>, so nothing is
+      # consumed past a frame.
+      rc=0
       { printf '%s\n' "$cmd"; [ -t 0 ] || cat; } \
         | socat -t 86400 - "UNIX-CONNECT:$sock" \
-        | tee "$tmp/stream" \
-        | head -c -23 || true
-      wait "$tailer" || true
-      trailer=$(cat "$tmp/status")
-      case "$trailer" in
-        DOMAIN-ENTER-EXIT:[0-9][0-9][0-9])
-          exit $((10#''${trailer#DOMAIN-ENTER-EXIT:})) ;;
-        *)
-          echo "domain-enter: connection to $target failed or ended without an exit status" >&2
-          exit 255 ;;
-      esac
+        | (
+            status=255
+            while IFS=' ' read -r type len; do
+              case "$len" in ""|*[!0-9]*) break ;; esac
+              case "$type" in
+                o) dd bs="$len" count=1 iflag=fullblock status=none ;;
+                e) dd bs="$len" count=1 iflag=fullblock status=none >&2 ;;
+                x) status=$((10#$len)); break ;;
+                *) break ;;
+              esac
+            done
+            if [ "$status" -eq 255 ] && [ "$type" != x ]; then
+              echo "domain-enter: connection to $target failed or ended without an exit status" >&2
+            fi
+            exit "$status"
+          ) || rc=$?
+      exit "$rc"
     '';
   };
 in

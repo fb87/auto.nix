@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # NixOS VM tests need /dev/kvm; GitHub's x86_64 runners have it but
       # do not grant the runner user access by default.
@@ -68,7 +68,7 @@ jobs:
 
       - name: Upload VM test log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vm-test-x86_64-linux
           path: vm-test.log

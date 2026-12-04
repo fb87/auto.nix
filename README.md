@@ -63,6 +63,10 @@ Audio is shared through `/run/domain-pipewire`, bind-mounted into the audio
 and graphic domains only. The audio domain's PipeWire declares
 `/run/domain-pipewire/pipewire-0` as an extra native-protocol socket and
 pipewire-pulse adds `/run/domain-pipewire/pulse/native`; both are
-socket-activated. The privileged `pipewire-0-manager` socket stays in the
+socket-activated from dedicated units owned by `pipewire:audio-clients`
+(`0660`, directory `0750`). The `audio-clients` gid is fixed in
+`modules/shared-ids.nix` and defined in both domains, since containers share
+the host's user namespace; graphic users in that group (e.g. `dao`) can play
+audio, others cannot. The privileged `pipewire-0-manager` socket stays in the
 audio domain's private `/run/pipewire`. The VM test plays a stream from
 graphic and checks that the ALSA device in the audio domain is running.

@@ -64,8 +64,9 @@
   ];
   users.users.root.initialPassword = "root";
   systemd.tmpfiles.rules = [
-    # Owned by the audio domain's pipewire user (fixed NixOS uid/gid).
-    "d /run/domain-pipewire 0770 ${toString config.ids.uids.pipewire} ${toString config.ids.gids.pipewire} -"
+    # Owned by the audio domain's pipewire user (fixed NixOS uid) and the
+    # cross-domain audio-clients group; see modules/shared-ids.nix.
+    "d /run/domain-pipewire 0750 ${toString config.ids.uids.pipewire} ${toString (import ../../modules/shared-ids.nix).audioClientsGid} -"
   ];
 
   environment.systemPackages = with pkgs; [

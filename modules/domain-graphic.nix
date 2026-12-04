@@ -1,5 +1,8 @@
 { config, pkgs, lib, ... }:
 
+let
+  ids = import ./shared-ids.nix;
+in
 {
   system.stateVersion = "26.11";
   networking.hostName = "graphic";
@@ -12,9 +15,11 @@
   hardware.graphics.enable = true;
 
   users.users.root.initialPassword = "graphic";
+  # Same gid as in the audio domain; grants access to the shared sockets.
+  users.groups.audio-clients.gid = ids.audioClientsGid;
   users.users.dao = {
     isNormalUser = true;
-    extraGroups = [ "seat" "video" "render" "input" "audio" ];
+    extraGroups = [ "seat" "video" "render" "input" "audio-clients" ];
   };
 
   environment.systemPackages = with pkgs; [

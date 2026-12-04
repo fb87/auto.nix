@@ -78,6 +78,16 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds(
             run("audio", "grep -q RUNNING /proc/asound/card0/pcm0p/sub0/status"), timeout=5
         )
+        # Unprivileged access is decided by audio-clients membership.
+        as_dao = "runuser -u dao --"
+        as_nobody = "setpriv --reuid=nobody --regid=nogroup --clear-groups --"
+        machine.succeed(run("graphic", f"{as_dao} timeout 10 pw-dump -r {pw} | grep -q PipeWire:Interface:Core"))
+        machine.succeed(run("graphic", f"{as_dao} timeout 10 pactl -s {pulse} info"))
+        machine.fail(run("graphic", f"{as_nobody} timeout 10 pw-dump -r {pw}"))
+        machine.fail(run("graphic", f"{as_nobody} timeout 10 pactl -s {pulse} info"))
+        machine.fail(run("graphic", f"{as_dao} touch /run/domain-pipewire/x"))
+        # The privileged manager socket stays owner-only (no group/other write).
+        machine.succeed(run("audio", "find /run/pipewire/pipewire-0-manager -user pipewire ! -perm /022 | grep -q ."))
         # The audio domain's sockets exist nowhere else.
         for d in ["network", "peripheral"]:
             machine.fail(run(d, "test -e /run/domain-pipewire"))

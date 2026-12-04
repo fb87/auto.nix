@@ -9,11 +9,20 @@
   outputs = { self, nixpkgs, flake-utils }:
     let
       systems = [ "aarch64-linux" "x86_64-linux" ];
+      # Seeded into the root VM's editable /etc/nixos (modules/self-deploy.nix),
+      # with every locked input so it evaluates offline in the VM.
+      selfDeploy = {
+        autoNix.selfDeploy = {
+          source = self.outPath;
+          inputs = [ nixpkgs.outPath flake-utils.outPath flake-utils.inputs.systems.outPath ];
+        };
+      };
       mkQemu = system: nixpkgs.lib.nixosSystem {
         inherit system;
         modules = [
           ./hosts/qemu/configuration.nix
           ./modules/domains.nix
+          selfDeploy
         ];
       };
       qemuConfigurations = builtins.listToAttrs (map (system: {
@@ -32,7 +41,11 @@
         runvm = qemuConfigurations."qemu-${system}".config.system.build.vm;
         deploy = pkgs.callPackage ./pkgs/deploy.nix { };
       in {
-        checks.multi-domain = import ./tests/qm.nix { inherit pkgs; };
+        checks.multi-domain = import ./tests/qm.nix {
+          inherit pkgs selfDeploy;
+          # The plain configuration the in-VM self-deploy test evaluates to.
+          qemuToplevel = qemuConfigurations."qemu-${system}".config.system.build.toplevel;
+        };
         packages.runvm = runvm;
         packages.deploy = deploy;
         apps.deploy = {

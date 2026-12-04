@@ -55,6 +55,7 @@ in
   imports = [
     (modulesPath + "/profiles/qemu-guest.nix")
     (modulesPath + "/virtualisation/qemu-vm.nix")
+    ../../modules/self-deploy.nix
   ];
 
   system.stateVersion = "26.11";
@@ -65,8 +66,9 @@ in
   # QEMU boots the kernel directly; there is no bootloader to install, and
   # GRUB would fail on the tmpfs root during `switch-to-configuration switch`.
   boot.loader.grub.enable = false;
-  # Room for the domains' memory limits (graphic alone may use 1G).
-  virtualisation.memorySize = 2048;
+  # Room for the domains' memory limits (graphic alone may use 1G) and for
+  # evaluating and building the configuration in the VM (self-deploy).
+  virtualisation.memorySize = 4096;
 
   boot.initrd.kernelModules = [ "virtio_gpu" ];
   boot.kernelModules = [ "virtio_gpu" ];

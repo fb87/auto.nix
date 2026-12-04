@@ -1,3 +1,4 @@
 .secrets/
 result
 root-qemu.qcow2
+nixos-config.qcow2

@@ -58,6 +58,27 @@ next reboot; rebuild the VM image (`nix run .#runvm`) to make it the default.
 The VM test switches to a configuration that changes only the audio domain
 and checks that no other domain restarts.
 
+### Self-deployment on the root VM
+
+The root VM carries an editable copy of this flake at `/etc/nixos`, so you
+can also change and switch the system from inside it:
+
+```sh
+ssh -i .secrets/qemu-root -p 2222 root@127.0.0.1
+vi /etc/nixos/modules/domain-audio.nix
+nixos-rebuild switch --flake /etc/nixos#qemu-$(uname -m)-linux
+```
+
+`/etc/nixos` lives on a separate persistent disk, `nixos-config.qcow2`,
+created next to where the VM is started (or at `$NIX_CONFIG_IMAGE`). It is
+formatted and seeded from the flake on first boot and never overwritten after
+that, so edits survive reboots; delete the image to start over. The flake's
+locked inputs are in the VM's store, so evaluation works offline, and an
+unedited copy evaluates to exactly the running system; anything else that
+must be built is fetched from the binary cache. As with `deploy`, a switched
+system lasts until reboot because QEMU boots the image's built system: copy
+your edits back into this repository and rebuild to make them permanent.
+
 Inspect domains from the root VM with:
 
 ```sh

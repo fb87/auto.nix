@@ -1,4 +1,4 @@
-{ pkgs }:
+{ pkgs, selfDeploy, qemuToplevel }:
 let
   sshKeys = import "${pkgs.path}/nixos/tests/ssh-keys.nix" pkgs;
 in
@@ -9,7 +9,12 @@ pkgs.testers.runNixOSTest {
     imports = [
       ../hosts/qemu/configuration.nix
       ../modules/domains.nix
+      selfDeploy
     ];
+    # The plain configuration the in-VM self-deploy evaluation must match.
+    # In the real VM it is the running system; here the running system is
+    # the test-instrumented one, so register the plain one explicitly.
+    system.extraDependencies = [ qemuToplevel ];
     # Test-only deploy key (RFC 9500 test key from nixpkgs).
     users.users.root.openssh.authorizedKeys.keys = [ sshKeys.snakeOilPublicKey ];
     # The configuration the deploy test switches to: identical except for
@@ -248,5 +253,35 @@ pkgs.testers.runNixOSTest {
 
         # Without the key, nothing can be deployed.
         outside.fail("ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@192.168.1.1 true")
+
+    # Reboots the root VM, so it runs last.
+    with subtest("self-deploy: editable flake on a persistent disk, evaluated offline in the VM"):
+        attr = "/etc/nixos#nixosConfigurations.qemu-${pkgs.stdenv.hostPlatform.system}.config.system.build.toplevel"
+        machine.wait_for_unit("nixos-config-seed.service")
+        machine.succeed("findmnt -n -o SOURCE /var/lib/nixos-config | grep -q ^/dev/vd")
+        machine.succeed("test -w /etc/nixos/flake.nix && test -f /etc/nixos/flake.lock")
+        machine.fail("test -e /etc/nixos/lost+found")
+
+        # Unedited, it evaluates offline to exactly the system built outside
+        # the VM, so `nixos-rebuild switch` without edits is a no-op.
+        out = machine.succeed(f"nix build --offline --no-link --print-out-paths '{attr}'").strip()
+        assert out == "${qemuToplevel}", f"in-VM evaluation differs: {out}"
+
+        # Edit the audio domain: the build plan now rebuilds that domain.
+        machine.succeed(
+            "sed -i 's|^  networking.hostName = \"audio\";|&\\n  environment.etc.\"self-deployed\".text = \"yes\";|' /etc/nixos/modules/domain-audio.nix"
+        )
+        machine.succeed("grep -q self-deployed /etc/nixos/modules/domain-audio.nix")
+        plan = machine.succeed(f"nix build --offline --dry-run '{attr}' 2>&1")
+        assert "nixos-system-audio" in plan, plan
+        for d in ["graphic", "network", "peripheral"]:
+            assert f"nixos-system-{d}" not in plan, plan
+
+        # The edit survives a reboot, and the disk is not re-seeded.
+        machine.shutdown()
+        machine.start()
+        machine.wait_for_unit("multi-user.target")
+        machine.succeed("grep -q self-deployed /etc/nixos/modules/domain-audio.nix")
+        machine.succeed("systemctl show -p ConditionResult --value nixos-config-seed.service | grep -qx no")
   '';
 }

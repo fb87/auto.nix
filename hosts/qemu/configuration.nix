@@ -27,28 +27,8 @@
   boot.kernelModules = [ "virtio_gpu" ];
 
   virtualisation.graphics = true;
-  networking.useDHCP = true;
-  networking.dhcpcd.denyInterfaces = [ "br-graphic" "lan-graphic" ];
-
-  # L2-only bridge joining the graphic and network domains. The root keeps
-  # no IPv4 or IPv6 address on it, so it cannot reach the graphic domain.
-  networking.bridges.br-graphic.interfaces = [ ];
-  boot.kernel.sysctl = {
-    "net.ipv6.conf.br-graphic.disable_ipv6" = 1;
-    "net.ipv6.conf.lan-graphic.disable_ipv6" = 1;
-    "net.ipv6.conf.vb-graphic.disable_ipv6" = 1;
-  };
-
-  # The root only provides upstream NAT for the network domain's uplink.
-  networking.nat = {
-    enable = true;
-    internalInterfaces = [ "ve-network" ];
-  };
-  # Domains may not open connections to the root itself. nixos-fw is
-  # flushed on every firewall start, so inserting here is idempotent.
-  networking.firewall.extraCommands = ''
-    ip46tables -w -I nixos-fw 1 -i ve-network -m conntrack --ctstate NEW -j nixos-fw-refuse
-  '';
+  # Networking: the root has none; the network domain owns eth0
+  # (autoNix.network in ./domains.nix).
 
   virtualisation.qemu.options = [
     "-vga none"
@@ -63,18 +43,13 @@
 
   networking.hostName = "root-qemu";
   networking.firewall.enable = true;
-  networking.firewall.allowedTCPPorts = [ 22 ];
 
-  # Root access is by SSH key only: no console autologin and no password.
-  services.openssh = {
-    enable = true;
-    settings.PasswordAuthentication = false;
-    settings.KbdInteractiveAuthentication = false;
-  };
+  # The root has no network, so no remote logins: SSH goes to dao in the
+  # graphic domain (forwarded by the network domain). No console autologin
+  # and no passwords either.
   users.mutableUsers = false;
-  users.users.root.openssh.authorizedKeys.keys = [
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJNGfya7ay6x1FpliIVPU++OLyXt7ImdFkmRUIjLJ4Ke qemu-root"
-  ];
+  users.allowNoPasswordLogin = true;
+
   environment.systemPackages = with pkgs; [
     util-linux
     acl

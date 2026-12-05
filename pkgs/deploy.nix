@@ -1,11 +1,15 @@
-# Push a root VM configuration over SSH and activate it.
+# Push a system configuration and activate it.
 #
 #   deploy [options] [TOPLEVEL]
 #
 # Without TOPLEVEL, builds .#nixosConfigurations.qemu-<system> from --flake.
-# The root VM owns every domain, so activating its configuration also
-# applies domain changes: containers whose configuration changed restart,
-# the others keep running. `--action dry-activate` shows what would restart.
+# The root has no network, so this goes through an admin in the graphic
+# domain (SSH, forwarded by the network domain): `nix copy` as that user
+# (a trusted user of the root's nix-daemon), then `domain-switch <action>
+# <system>`, which the root performs. The root owns every domain, so
+# activating also applies domain changes: domains whose configuration
+# changed restart (unless they opt out), the others keep running.
+# `--action dry-activate` shows what would restart.
 { writeShellApplication, openssh, nix, coreutils }:
 
 writeShellApplication {
@@ -17,6 +21,7 @@ writeShellApplication {
 
     host=127.0.0.1
     port=2222
+    user=dao
     key=.secrets/qemu-root
     action=switch
     flake=.
@@ -25,10 +30,10 @@ writeShellApplication {
 
     usage() {
       cat >&2 <<USAGE
-    usage: deploy [--host HOST] [--port PORT] [--key FILE] [--flake DIR]
+    usage: deploy [--host HOST] [--port PORT] [--user USER] [--key FILE] [--flake DIR]
                   [--system SYSTEM] [--action switch|test|boot|dry-activate]
                   [TOPLEVEL]
-    defaults: --host $host --port $port --key $key --flake $flake
+    defaults: --host $host --port $port --user $user --key $key --flake $flake
               --system <this machine's system> --action $action
     USAGE
       exit 2
@@ -37,6 +42,7 @@ writeShellApplication {
     while [ $# -gt 0 ]; do
       case "$1" in
         --host) host=$2; shift 2 ;;
+        --user) user=$2; shift 2 ;;
         --port) port=$2; shift 2 ;;
         --key) key=$2; shift 2 ;;
         --flake) flake=$2; shift 2 ;;
@@ -59,21 +65,16 @@ writeShellApplication {
 
     # The VM regenerates its host key on every boot (tmpfs root), so it
     # cannot be pinned; the connection is authenticated by our key only.
+    # No connection sharing: nothing may outlive this script.
     ssh_opts=(-p "$port" -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes
               -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no
-              -o LogLevel=ERROR)
+              -o ControlMaster=no -o ControlPath=none -o LogLevel=ERROR)
     export NIX_SSHOPTS="''${ssh_opts[*]}"
 
-    echo "deploy: copying $toplevel to root@$host" >&2
-    nix copy --to "ssh-ng://root@$host" "$toplevel"
+    echo "deploy: copying $toplevel to $user@$host" >&2
+    nix copy --to "ssh-ng://$user@$host" "$toplevel"
 
-    remote="set -e"
-    case "$action" in
-      switch|boot) remote="$remote; nix-env -p /nix/var/nix/profiles/system --set $toplevel" ;;
-    esac
-    remote="$remote; $toplevel/bin/switch-to-configuration $action"
-
-    echo "deploy: $action on root@$host" >&2
-    exec ssh "''${ssh_opts[@]}" "root@$host" "$remote"
+    echo "deploy: domain-switch $action on $user@$host" >&2
+    exec ssh "''${ssh_opts[@]}" "$user@$host" domain-switch "$action" "$toplevel"
   '';
 }

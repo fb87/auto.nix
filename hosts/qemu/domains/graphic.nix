@@ -3,9 +3,16 @@
 {
   system.stateVersion = "26.11";
   networking.hostName = "graphic";
-  networking.nameservers = [ "10.0.2.3" ];
-  networking.defaultGateway = { address = "192.168.100.1"; interface = "eth0"; };
-  networking.useHostResolvConf = lib.mkForce true;
+  # Gateway and DNS (the network domain) come from autoNix.network.
+
+  # SSH for dao, forwarded from the network domain's uplink (port 22). The
+  # root itself has no network. Password logins are allowed (dao has no
+  # password in the VM, so only the key below works there).
+  services.openssh = {
+    enable = true;
+    settings.PasswordAuthentication = true;
+    settings.PermitRootLogin = "no";
+  };
 
   services.seatd.enable = true;
   systemd.services.seatd.environment.SEATD_VTBOUND = "0";
@@ -19,6 +26,9 @@
   # autoNix.domainEnter (hosts/qemu/domains.nix).
   users.users.dao = {
     isNormalUser = true;
+    openssh.authorizedKeys.keys = [
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJNGfya7ay6x1FpliIVPU++OLyXt7ImdFkmRUIjLJ4Ke qemu-root"
+    ];
     extraGroups = [ "seat" "video" "render" "input" "audio-clients" "domain-admins" ];
   };
 

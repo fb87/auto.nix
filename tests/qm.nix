@@ -5,7 +5,7 @@ in
 pkgs.testers.runNixOSTest {
   name = "multi-domain-isolation";
 
-  nodes.machine = { ... }: {
+  nodes.machine = { lib, ... }: {
     imports = [
       ../hosts/qemu/configuration.nix
       selfDeploy
@@ -14,8 +14,20 @@ pkgs.testers.runNixOSTest {
     # In the real VM it is the running system; here the running system is
     # the test-instrumented one, so register the plain one explicitly.
     system.extraDependencies = [ qemuToplevel ];
-    # Test-only deploy key (RFC 9500 test key from nixpkgs).
-    users.users.root.openssh.authorizedKeys.keys = [ sshKeys.snakeOilPublicKey ];
+    # The network domain owns both of the test VM's NICs: eth0 (QEMU user
+    # network, DHCP) and eth1 (the test VLAN, 192.168.1.1). The root keeps
+    # none, so the test framework's own address setup for eth1 is dropped.
+    networking.interfaces = lib.mkForce { };
+    autoNix.network.uplinks = lib.mkForce [ "eth0" "eth1" ];
+    autoNix.network.dns.hosts."outside.test" = "192.168.1.2";
+    autoNix.domains.network.config = {
+      networking.interfaces.eth1.ipv4.addresses = [ { address = "192.168.1.1"; prefixLength = 24; } ];
+    };
+    # Test-only deploy key (RFC 9500 test key from nixpkgs) for dao, who
+    # deploys through the graphic domain.
+    autoNix.domains.graphic.config = {
+      users.users.dao.openssh.authorizedKeys.keys = [ sshKeys.snakeOilPublicKey ];
+    };
     # The configuration the deploy test switches to: identical except for
     # the audio domain, so only that domain should restart.
     # Audio and graphic change; audio restarts, graphic (restartIfChanged =
@@ -26,8 +38,8 @@ pkgs.testers.runNixOSTest {
     };
   };
 
-  # Stands in for the internet on the root's uplink (vlan 1, 192.168.1.2)
-  # and for the developer machine that deploys to the root VM.
+  # Stands in for the internet on the network domain's uplink (vlan 1,
+  # 192.168.1.2) and for the developer machine that deploys.
   nodes.outside = { nodes, ... }: {
     environment.systemPackages = [ (pkgs.callPackage ../pkgs/deploy.nix { }) ];
     environment.etc."deploy-key" = {
@@ -158,7 +170,11 @@ pkgs.testers.runNixOSTest {
     with subtest("logins and root filesystem"):
         machine.succeed("findmnt -n -o FSTYPE / | grep -qx tmpfs")
         machine.fail("systemctl cat getty@tty1.service | grep -q autologin")
-        machine.succeed("grep -qx \"PasswordAuthentication no\" /etc/ssh/sshd_config")
+        # No remote logins to the root at all (it has no network); SSH is
+        # graphic's, for dao: passwords allowed, root logins not.
+        machine.fail("systemctl cat sshd.service")
+        machine.succeed(run("graphic", "grep -qx \"PasswordAuthentication yes\" /etc/ssh/sshd_config"))
+        machine.succeed(run("graphic", "grep -qx \"PermitRootLogin no\" /etc/ssh/sshd_config"))
         # Domain accounts are locked (the root VM's own root password is
         # replaced by the test framework, so it is checked at eval time).
         for d in ["graphic", "audio", "network", "peripheral"]:
@@ -295,29 +311,75 @@ pkgs.testers.runNixOSTest {
         for d in ["audio", "network", "peripheral"]:
             machine.fail(run(d, "test -e /run/domain-enter"))
 
-    with subtest("network domain is the gateway for graphic"):
-        machine.succeed(run("network", "ip -o -4 addr show dev eth0 | grep -q 10.10.0.2/"))
+    with subtest("the root has no network; the network domain owns the uplinks"):
+        # No addresses beyond loopback, no routes, no physical NICs.
+        machine.fail("ip -o addr show scope global | grep -q inet")
+        machine.succeed("test -z \"$(ip route show)\" && test -z \"$(ip -6 route show | grep -v ^fe80)\"")
+        machine.fail("ip link show eth0")
+        machine.fail("ip link show eth1")
+        machine.fail("ping -c1 -W2 192.168.1.2")
+        machine.fail("ping -c1 -W2 192.168.100.2")
+        for nic in ["eth0", "eth1"]:
+            machine.succeed(run("network", f"ip link show {nic}"))
+        machine.wait_until_succeeds(run("network", "ip -o -4 addr show dev eth1 | grep -q 192.168.1.1/24"), timeout=30)
+
+    with subtest("network domain is the gateway and DNS for graphic"):
         machine.succeed(run("network", "ip -o -4 addr show dev lan-graphic | grep -q 192.168.100.1/24"))
         machine.succeed(run("network", "test $(cat /proc/sys/net/ipv4/ip_forward) = 1"))
         machine.succeed(run("graphic", "ip route show default | grep -q \"via 192.168.100.1 dev eth0\""))
+        machine.succeed(run("graphic", "grep -qx \"nameserver 192.168.100.1\" /etc/resolv.conf"))
         machine.wait_until_succeeds(run("graphic", "ping -c1 -W2 192.168.100.1"), timeout=30)
-        # graphic -> network (NAT) -> root (NAT) -> outside
-        machine.wait_until_succeeds(run("graphic", "ping -c1 -W2 192.168.1.2"), timeout=30)
+        # graphic -> network (NAT) -> outside, by name via the network domain's DNS
+        machine.wait_until_succeeds(run("graphic", "getent hosts outside.test | grep -q 192.168.1.2"), timeout=30)
+        machine.wait_until_succeeds(run("graphic", "ping -c1 -W2 outside.test"), timeout=30)
         machine.succeed(run("network", "ping -c1 -W2 192.168.1.2"))
 
-    with subtest("root is not reachable from or on the graphic segment"):
-        machine.fail("ip -o addr show dev br-graphic | grep -q inet")
-        machine.fail("ip -o addr show dev lan-graphic | grep -q inet")
-        machine.fail("ping -c1 -W2 192.168.100.2")
-        machine.fail(run("graphic", "ping -c1 -W2 10.10.0.1"))
-        machine.fail(run("graphic", "ping -c1 -W2 192.168.1.1"))
-        machine.fail(run("network", "ping -c1 -W2 10.10.0.1"))
-        machine.fail(run("network", "ping -c1 -W2 192.168.1.1"))
+    with subtest("from outside only the forwarded SSH port reaches graphic"):
+        outside.wait_until_succeeds("timeout 5 bash -c \"exec 3<>/dev/tcp/192.168.1.1/22\"", timeout=60)
+        outside.fail("timeout 5 bash -c \"exec 3<>/dev/tcp/192.168.1.1/18800\"")
+        outside.fail("ping -c1 -W2 192.168.100.2")
+        # The SSH server answering is graphic's (dao), not the root's.
+        outside.succeed(
+            "ssh -i /etc/deploy-key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+            " dao@192.168.1.1 hostname | grep -qx graphic"
+        )
 
     with subtest("other domains have no network path"):
         for d in ["audio", "peripheral"]:
             machine.fail(run(d, "ping -c1 -W2 192.168.1.2"))
             machine.fail(run(d, "ping -c1 -W2 192.168.100.1"))
+
+    with subtest("domain-switch: graphic admins build and activate the system"):
+        as_dao = "runuser -u dao --"
+        as_nobody = "setpriv --reuid=nobody --regid=nogroup --clear-groups --"
+        audio_v2 = "${nodes.machine.specialisation.audio-v2.configuration.system.build.toplevel}"
+        # dao edits the flake the root builds, through the shared checkout.
+        machine.wait_for_unit("nixos-config-seed.service")
+        machine.succeed(run("graphic", f"{as_dao} touch /home/dao/nixos-config/.edited-by-dao"))
+        machine.succeed("test -e /etc/nixos/.edited-by-dao && rm /etc/nixos/.edited-by-dao")
+        # build: the root evaluates the flake (offline here) to exactly the
+        # system built outside the VM.
+        out = machine.succeed(run("graphic", f"{as_dao} domain-switch build"))
+        assert out.strip() == "${qemuToplevel}", repr(out)
+        # dry-activate a prebuilt system: only audio and graphic changed.
+        out = machine.succeed(run("graphic", f"{as_dao} domain-switch dry-activate {audio_v2} 2>&1"))
+        assert "container@audio.service" in out, out
+        machine.succeed("journalctl --no-pager -b -t domain-switch | grep -q \"dry-activate /nix/store/.*-525288): \\|-525288): dry-activate\"" )
+        # Refusals: not a system path, unknown action, not an admin.
+        for args in ["switch /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello", "reboot", "test /etc/passwd"]:
+            machine.fail(run("graphic", f"{as_dao} domain-switch {args}"))
+        machine.fail(run("graphic", "domain-switch build"))
+        machine.fail(run("graphic", f"{as_nobody} domain-switch build"))
+        for d in ["audio", "network", "peripheral"]:
+            machine.fail(run(d, "test -e /run/domain-switch"))
+
+    with subtest("nix-daemon: only graphic's dao, other domains are refused"):
+        machine.succeed(run("graphic", f"{as_dao} nix-store --store daemon -q --hash /run/current-system"))
+        # Refused connections are closed by the daemon, which logs why.
+        # (machined names domain users vu-<domain>-<uid> on the root.)
+        for d in ["audio", "network", "peripheral", "graphic"]:
+            machine.fail(run(d, "nix-store --store daemon -q --hash /run/current-system"))
+            machine.succeed(f"journalctl --no-pager -b -u nix-daemon | grep -q \"user .vu-{d}-0. is not allowed to connect\"")
 
     # Changes system state, so it runs last.
     with subtest("deploy: switching the root VM restarts only changed domains"):
@@ -329,11 +391,16 @@ pkgs.testers.runNixOSTest {
                 for d in domains
             }
         before = invocations()
-        deploy = "deploy --host 192.168.1.1 --port 22 --key /etc/deploy-key"
+        deploy_cmd = "deploy --host 192.168.1.1 --port 22 --key /etc/deploy-key"
+        def deploy(args):
+            # Bounded, and with output in a file: a lingering child holding
+            # the driver's pipe must not hang the test.
+            return (f"timeout 300 {deploy_cmd} {args} > /tmp/deploy.log 2>&1 < /dev/null;"
+                    " rc=$?; cat /tmp/deploy.log; exit $rc")
 
         # Preview: only the audio domain would restart; graphic changed but is
         # listed as not restarted; nothing changes yet.
-        out = outside.succeed(f"{deploy} --action dry-activate {target} 2>&1")
+        out = outside.succeed(deploy(f"--action dry-activate {target}"))
         # switch-to-configuration reports a container restart as stop + start
         # and a skipped one as "would NOT stop the following changed units".
         lines = out.splitlines()
@@ -347,7 +414,7 @@ pkgs.testers.runNixOSTest {
         machine.fail(run("audio", "test -e /etc/domain-generation"))
 
         # Switch: copy, set the system profile, activate.
-        outside.succeed(f"{deploy} {target}")
+        outside.succeed(deploy(target))
         machine.succeed(f"test $(readlink -f /run/current-system) = {target}")
         machine.succeed(f"test $(readlink -f /nix/var/nix/profiles/system) = {target}")
         machine.wait_for_unit("container@audio.service")
@@ -369,7 +436,7 @@ pkgs.testers.runNixOSTest {
         )
 
         # Without the key, nothing can be deployed.
-        outside.fail("ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@192.168.1.1 true")
+        outside.fail("ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null dao@192.168.1.1 true")
 
     # Reboots the root VM, so it runs last.
     with subtest("self-deploy: editable flake on a persistent disk, evaluated offline in the VM"):

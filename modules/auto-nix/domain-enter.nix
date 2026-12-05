@@ -25,81 +25,46 @@ let
   dir = "/run/domain-enter";
   hostGroup = "${cfg.from}-domain-admins";
 
-  enterSocket = t: path: what: {
-    description = "domain-enter ${what} broker for the ${t} domain";
-    wantedBy = [ "sockets.target" ];
-    listenStreams = [ "${dir}/${path}" ];
-    socketConfig = {
-      Accept = true;
-      MaxConnections = 4;
-      SocketUser = "root";
-      # Named host group for the mapped domain-admins gid: SocketGroup=
-      # resolves names, and machined's vg-* names only exist while the
-      # container runs.
-      SocketGroup = hostGroup;
-      SocketMode = "0660";
-    };
-  };
+  broker = import ./lib/broker.nix { inherit pkgs lib; };
 
-  enterService = t: what: exec: {
-    description = "domain-enter ${what} in the ${t} domain";
-    requires = [ "container@${t}.service" ];
-    after = [ "container@${t}.service" ];
-    serviceConfig = {
-      StandardInput = "socket";
-      StandardOutput = "socket";
-      StandardError = "socket";
-      ExecStart = exec;
-    };
-  };
-
-  # Reads one command line from the socket, logs it with the connection's
-  # instance name (which carries the caller's uid), and runs it as root in
-  # the target; the rest of the connection is the command's stdin.
-  #
-  # Reply protocol (to the client, pkgs/domain-enter.nix):
-  #   "o <len>\n" <len bytes>   chunk of the command's stdout
-  #   "e <len>\n" <len bytes>   chunk of the command's stderr
-  #   "x <status>\n"            exit status, last frame
-  # One framer per stream reads up to 64 KiB at a time; a lock keeps frames
-  # from the two framers from interleaving.
-  enterRun = t: pkgs.writeShellScript "domain-enter-run-${t}" ''
-    set -u
-    PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.util-linux ]}
-    IFS= read -r cmd || exit 2
-    logger -t domain-enter "run in ${t} (connection $1): $cmd"
-
-    tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"' EXIT
-    mkfifo -m 0600 "$tmp/out" "$tmp/err"
+  # One command in target `t`: the request line is run with `sh -lc` as
+  # root in the target, as a child of the domain's own systemd (so the
+  # domain's hardening applies), with the rest of the connection as stdin.
+  runServer = t: broker.mkServer {
+    name = "domain-enter-run-${t}";
+    label = "run in ${t}";
+    tag = "domain-enter";
     # Owned by the target's (mapped) root, so commands there can also reopen
     # /dev/stdout and /dev/stderr by path; $tmp itself stays private.
-    chown ${toString (hostId t 0)} "$tmp/out" "$tmp/err"
-    : > "$tmp/lock"
+    prepare = ''chown ${toString (hostId t 0)} "$tmp/out" "$tmp/err"'';
+    run = ''
+      ${config.systemd.package}/bin/systemd-run -M ${t} --quiet --wait --pipe --collect \
+        -- /run/current-system/sw/bin/sh -lc "$req"'';
+  };
 
-    framer() { # $1: frame type; reads the stream on stdin
-      exec 9< "$tmp/lock"
-      while :; do
-        dd bs=65536 count=1 status=none of="$tmp/chunk.$1"
-        len=$(stat -c %s "$tmp/chunk.$1")
-        [ "$len" -gt 0 ] || break
-        flock 9
-        printf '%s %d\n' "$1" "$len"
-        cat "$tmp/chunk.$1"
-        flock -u 9
-      done
-    }
-    framer o < "$tmp/out" & out_pid=$!
-    framer e < "$tmp/err" & err_pid=$!
-
-    rc=0
-    ${config.systemd.package}/bin/systemd-run -M ${t} --quiet --wait --pipe --collect \
-      -- /run/current-system/sw/bin/sh -lc "$cmd" > "$tmp/out" 2> "$tmp/err" || rc=$?
-    wait "$out_pid" "$err_pid"
-
-    logger -t domain-enter "run in ${t} (connection $1): exit $rc"
-    printf 'x %d\n' "$rc"
+  # Interactive root shell in target `t` on a pty.
+  shellServer = t: pkgs.writeShellScript "domain-enter-shell-${t}" ''
+    exec ${pkgs.socat}/bin/socat STDIO EXEC:'${config.systemd.package}/bin/machinectl shell root@${t}',pty,setsid,ctty,stderr,sane
   '';
+
+  units = t: {
+    shell = broker.mkUnits {
+      name = "domain-enter-${t}";
+      description = "domain-enter shell session in the ${t} domain";
+      path = "${dir}/${t}";
+      group = hostGroup;
+      server = shellServer t;
+      requires = [ "container@${t}.service" ];
+    };
+    run = broker.mkUnits {
+      name = "domain-enter-${t}-run";
+      description = "domain-enter command in the ${t} domain";
+      path = "${dir}/${t}.run";
+      group = hostGroup;
+      server = runServer t;
+      requires = [ "container@${t}.service" ];
+    };
+  };
 in
 {
   options.autoNix.domainEnter = {
@@ -125,21 +90,24 @@ in
     systemd.tmpfiles.rules = [ "d ${dir} 0750 root ${hostGroup} -" ];
 
     systemd.sockets = lib.listToAttrs (lib.concatMap (t: [
-      (lib.nameValuePair "domain-enter-${t}" (enterSocket t t "shell"))
-      (lib.nameValuePair "domain-enter-${t}-run" (enterSocket t "${t}.run" "command"))
+      (lib.nameValuePair "domain-enter-${t}" (units t).shell.socket)
+      (lib.nameValuePair "domain-enter-${t}-run" (units t).run.socket)
     ]) cfg.targets);
 
     systemd.services = lib.listToAttrs (lib.concatMap (t: [
-      (lib.nameValuePair "domain-enter-${t}@" (enterService t "shell session"
-        "${pkgs.socat}/bin/socat STDIO EXEC:'${config.systemd.package}/bin/machinectl shell root@${t}',pty,setsid,ctty,stderr,sane"))
-      (lib.nameValuePair "domain-enter-${t}-run@" (enterService t "command" "${enterRun t} %i"))
+      (lib.nameValuePair "domain-enter-${t}@" (units t).shell.service)
+      (lib.nameValuePair "domain-enter-${t}-run@" (units t).run.service)
     ]) cfg.targets);
 
     autoNix.domains.${cfg.from} = {
       bindMounts.${dir} = { hostPath = dir; isReadOnly = true; };
       config = { pkgs, ... }: {
         users.groups.domain-admins.gid = cfg.gid;
-        environment.systemPackages = [ (pkgs.callPackage ../../pkgs/domain-enter.nix { }) ];
+        environment.systemPackages = [
+          (pkgs.callPackage ../../pkgs/domain-enter.nix {
+            broker-call = pkgs.callPackage ../../pkgs/broker-call.nix { };
+          })
+        ];
       };
     };
 

@@ -17,9 +17,10 @@ containers for the graphic, audio, network, and peripheral domains. Disk
 partitions are intentionally omitted: the QEMU root is a tmpfs
 (`virtualisation.diskImage = null`), so no state survives a reboot.
 
-The root domain owns boot, SSH, container lifecycle, and resource limits. The
-graphic domain owns Weston and the virtual DRM/input devices. The audio domain
-owns PipeWire and ALSA. The network domain is the network gateway prototype,
+The root domain owns boot, the nix store, container lifecycle and resource
+limits, and has no network at all. The graphic domain owns Weston, the
+virtual DRM/input devices and the user (`dao`, with SSH). The audio domain owns
+PipeWire and ALSA. The network domain owns the uplink, routing, NAT and DNS,
 and the peripheral domain owns USB/udev access.
 
 This is not a safety-certified implementation. Device access and cross-domain
@@ -42,54 +43,68 @@ Run the VM with a visible QEMU window:
 QEMU_NET_OPTS='hostfwd=tcp:127.0.0.1:2222-:22' nix run .#runvm
 ```
 
-There is no console login and no password anywhere: the root VM accepts only
-the SSH key `.secrets/qemu-root`, and domain accounts are locked. Log in with:
+There is no console login and no password. The root has no network, so SSH
+goes to `dao` in the graphic domain (forwarded by the network domain) with the
+key `.secrets/qemu-root`:
 
 ```sh
-ssh -i .secrets/qemu-root -p 2222 root@127.0.0.1
+ssh -i .secrets/qemu-root -p 2222 dao@127.0.0.1
 ```
 
 ## Changing the configuration
 
-All domains are declared in the root VM's configuration, so one deploy
-updates everything. Edit the flake, then push and activate it over SSH:
+All domains are declared in the root's configuration, so one switch updates
+everything. Members of graphic's `domain-admins` (e.g. `dao`) switch the
+system with `domain-switch`; the root builds and activates:
+
+```sh
+domain-switch build | dry-activate | test | switch | boot   # the root's flake
+domain-switch switch /nix/store/...-nixos-system-...       # a prebuilt system
+domain-switch rollback
+```
+
+From a development machine, `deploy` does the same remotely:
 
 ```sh
 nix run .#deploy -- --action dry-activate   # preview: which units/domains restart
-nix run .#deploy                            # build, copy, set profile, switch
+nix run .#deploy                            # build, copy, switch
 ```
 
-`deploy` builds `.#nixosConfigurations.qemu-<this system>`, copies it with
-`nix copy`, and runs `switch-to-configuration` on the root VM (defaults:
-`127.0.0.1:2222`, key `.secrets/qemu-root`; see `deploy --help`). It can also
-take a prebuilt system path. A domain restarts only if its own configuration
-changed; the others keep running. Nothing inside the VM can change the
-system: domains have a read-only store and `domain-enter` cannot target the
-root VM. The root is a tmpfs, so a switched configuration lasts until the
-next reboot; rebuild the VM image (`nix run .#runvm`) to make it the default.
-The VM test switches to a configuration that changes only the audio domain
-and checks that no other domain restarts.
+It builds `.#nixosConfigurations.qemu-<this system>`, copies it with
+`nix copy` as `dao` (a trusted user of the root's nix-daemon) and runs
+`domain-switch <action> <system>` over SSH (defaults: `dao@127.0.0.1:2222`,
+key `.secrets/qemu-root`; see `deploy --help`). A domain restarts only if its
+own configuration changed (graphic not even then); the others keep running.
+Activation runs in its own transient unit on the root, so restarts during a
+switch cannot interrupt it; requests are logged (`journalctl -t
+domain-switch`). The root is a tmpfs, so a switched configuration lasts until
+the next reboot; rebuild the VM image (`nix run .#runvm`) to make it the
+default.
 
-### Self-deployment on the root VM
+### Self-deployment
 
-The root VM carries an editable copy of this flake at `/etc/nixos`, so you
-can also change and switch the system from inside it:
+The root carries an editable copy of this flake at `/etc/nixos`, which `dao`
+edits in graphic at `~/nixos-config`; `domain-switch` without a system path
+builds it:
 
 ```sh
-ssh -i .secrets/qemu-root -p 2222 root@127.0.0.1
-vi /etc/nixos/hosts/qemu/domains/audio.nix
-nixos-rebuild switch --flake /etc/nixos#qemu-$(uname -m)-linux
+ssh -i .secrets/qemu-root -p 2222 dao@127.0.0.1
+vi ~/nixos-config/hosts/qemu/domains/audio.nix
+domain-switch switch
 ```
 
-`/etc/nixos` lives on a separate persistent disk, `nixos-config.qcow2`,
-created next to where the VM is started (or at `$NIX_CONFIG_IMAGE`). It is
-formatted and seeded from the flake on first boot and never overwritten after
-that, so edits survive reboots; delete the image to start over. The flake's
-locked inputs are in the VM's store, so evaluation works offline, and an
-unedited copy evaluates to exactly the running system; anything else that
-must be built is fetched from the binary cache. As with `deploy`, a switched
-system lasts until reboot because QEMU boots the image's built system: copy
-your edits back into this repository and rebuild to make them permanent.
+The copy lives on a separate persistent disk, `nixos-config.qcow2`, created
+next to where the VM is started (or at `$NIX_CONFIG_IMAGE`). It is formatted
+and seeded from the flake on first boot and never overwritten after that, so
+edits survive reboots; delete the image to start over. The flake's locked
+inputs are in the store, so evaluation works offline, and an unedited copy
+evaluates to exactly the running system. As with `deploy`, a switched system
+lasts until reboot: copy your edits back into this repository and rebuild to
+make them permanent.
+
+Every domain sees the root's nix-daemon socket (the NixOS container module
+binds it in), but the daemon only accepts root and graphic's `dao`; other
+domains are refused.
 
 Inspect domains from the root VM with:
 
@@ -100,27 +115,26 @@ systemctl -M graphic status graphic-session
 systemctl -M audio status pipewire
 ```
 
-Network topology:
+Network topology (`autoNix.network`):
 
 ```
-graphic (192.168.100.2) ── br-graphic ── lan-graphic (192.168.100.1)
-                          (root bridge,      network domain
-                           no root address)  NAT + forward policy
-                                             eth0 (10.10.0.2)
-                                               │
-                                     root ve-network (10.10.0.1)
-                                     NAT for 10.10.0.2 only ── uplink
+QEMU user net ── eth0 ── network domain ── lan-graphic (192.168.100.1)
+                         routing, NAT,             │ br-graphic (root bridge,
+                         DNS, forward policy       │ no root address)
+                                                   graphic (192.168.100.2)
+root: loopback only
 ```
 
-The network domain has its own network namespace and owns graphic's
-forwarding policy and NAT. The root keeps the QEMU uplink and SSH, NATs only
-the network domain's uplink address, has no address on the graphic segment,
-and refuses new connections from `ve-network`. Audio and peripheral have no
-network path.
+The network domain owns the physical uplink (moved into its namespace),
+masquerades the segments towards it, serves DNS to them, and forwards by
+default-deny: graphic out to the uplink, and inbound only SSH (port 22) to
+graphic. The root has no addresses, routes or NICs. Audio and peripheral have
+no network path.
 
 `nix flake check` runs a VM test that checks this path (graphic reaches an
-outside node through both NAT hops), that the root cannot reach or be reached
-from the domains, and the device isolation of each domain. The test has no
+outside node by name through the network domain), that the root has no
+network, that only SSH reaches graphic from outside, and the device isolation
+of each domain. The test has no
 internet access, so DNS and HTTPS through QEMU's resolver (`10.0.2.3`) are
 only exercised in the interactive VM.
 

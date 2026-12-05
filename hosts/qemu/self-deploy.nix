@@ -39,6 +39,11 @@ in
       default = [ ];
       description = "Locked flake inputs kept in the store for offline evaluation.";
     };
+    owner = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 0;
+      description = "Host uid owning the seeded flake (e.g. a domain user's mapped uid, so it can edit it).";
+    };
   };
 
   config = {
@@ -65,7 +70,8 @@ in
     systemd.services.nixos-config-seed = {
       description = "Seed the editable flake in ${mountPoint}/flake";
       wantedBy = [ "multi-user.target" ];
-      requires = [ "${utils.escapeSystemdPath mountPoint}.mount" ];
+      # Without the disk, seed onto the tmpfs (edits then last until reboot).
+      wants = [ "${utils.escapeSystemdPath mountPoint}.mount" ];
       after = [ "${utils.escapeSystemdPath mountPoint}.mount" ];
       unitConfig.ConditionPathExists = "!${mountPoint}/flake/flake.nix";
       # Every edit changes the seeded source path and so this unit; there is
@@ -79,6 +85,7 @@ in
         rm -rf ${mountPoint}/flake.tmp
         cp -r ${cfg.source} ${mountPoint}/flake.tmp
         chmod -R u+w ${mountPoint}/flake.tmp
+        chown -R ${toString cfg.owner} ${mountPoint}/flake.tmp
         mv ${mountPoint}/flake.tmp ${mountPoint}/flake
         echo "seeded ${mountPoint}/flake from ${cfg.source}"
       '';

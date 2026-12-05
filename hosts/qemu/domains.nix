@@ -1,5 +1,5 @@
 # The QEMU prototype's domains, built on modules/auto-nix.
-{ ... }:
+{ config, pkgs, ... }:
 
 let
   # Socket address families. Every domain needs AF_UNIX (systemd, journald,
@@ -20,12 +20,6 @@ in
       cpus = "0";
       restartIfChanged = false;
       addressFamilies = withIp;
-      # Graphic segment: bridged to the network domain, no root address on it.
-      network = {
-        privateNetwork = true;
-        hostBridge = "br-graphic";
-        localAddress = "192.168.100.2/24";
-      };
       allowedDevices = [
         { node = "char-drm"; modifier = "rw"; }
         { node = "char-input"; modifier = "rw"; }
@@ -70,17 +64,8 @@ in
       cpus = "0";
       cpuWeight = 200;
       oomScore = -200;
-      addressFamilies = withIp;
-      network = {
-        privateNetwork = true;
-        # Uplink to the root (root side is ve-network).
-        hostAddress = "10.10.0.1";
-        localAddress = "10.10.0.2";
-        extraVeths.lan-graphic = {
-          hostBridge = "br-graphic";
-          localAddress = "192.168.100.1/24";
-        };
-      };
+      # AF_PACKET: DHCP on the uplink.
+      addressFamilies = withIp ++ [ "AF_PACKET" ];
       config = import ./domains/network.nix;
     };
 
@@ -101,11 +86,43 @@ in
     };
   };
 
+  # The network domain owns the uplink (QEMU's user network); the root has
+  # no network. graphic sits on its own segment behind it, and SSH on the
+  # uplink is forwarded to graphic (dao).
+  autoNix.network = {
+    enable = true;
+    domain = "network";
+    uplinks = [ "eth0" ];
+    segments.graphic.prefix = "192.168.100";
+    forwards = [ { port = 22; to = "graphic"; } ];
+  };
+
   # graphic's audio-clients (gid 2001) may use the audio domain's PipeWire.
   autoNix.audioSharing = {
     enable = true;
     server = "audio";
     clients.graphic.gid = 2001;
+  };
+
+  # graphic's domain-admins (gid 2002) may switch the system: the root builds
+  # the self-deploy flake (/etc/nixos), which dao edits in graphic at
+  # /home/dao/nixos-config, or activates a prebuilt system (deploy).
+  autoNix.switch = {
+    enable = true;
+    from = "graphic";
+    gid = 2002;
+    flake = "/etc/nixos";
+    configuration = "qemu-${pkgs.stdenv.hostPlatform.system}";
+    nixUsers.dao = 1000;
+  };
+  autoNix.selfDeploy.owner = config.autoNix.hostId "graphic" 1000;
+  autoNix.domains.graphic.bindMounts."/home/dao/nixos-config" = {
+    hostPath = "/var/lib/nixos-config/flake";
+    isReadOnly = false;
+  };
+  systemd.services."container@graphic" = {
+    wants = [ "nixos-config-seed.service" ];
+    after = [ "nixos-config-seed.service" ];
   };
 
   # graphic's domain-admins (gid 2002) get root in the other domains.

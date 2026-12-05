@@ -7,5 +7,7 @@
     ./domains.nix
     ./audio-sharing.nix
     ./domain-enter.nix
+    ./switch.nix
+    ./network.nix
   ];
 }
